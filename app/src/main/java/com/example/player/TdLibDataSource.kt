@@ -22,13 +22,20 @@ class TdLibDataSource(
     private val clientManager: TelegramClientManager
 ) : BaseDataSource(/* isNetwork = */ true) {
 
+    private data class FileSegment(
+        val fileId: Int,
+        val startOffset: Long,
+        val endOffset: Long,
+        val size: Long,
+        var localPath: String?,
+        var localFile: RandomAccessFile?
+    )
+
     private var dataSpec: DataSpec? = null
-    private var fileId: Int = -1
+    private var segments: List<FileSegment> = emptyList()
     private var currentPosition: Long = 0L
     private var bytesRemaining: Long = 0L
     private var totalFileSize: Long = -1L
-    private var localFile: RandomAccessFile? = null
-    private var localPath: String? = null
 
     @Volatile
     private var closed = false
@@ -41,28 +48,52 @@ class TdLibDataSource(
 
         val parsedId = dataSpec.uri.lastPathSegment?.toIntOrNull()
             ?: throw IOException("Invalid TDLib URI: ${dataSpec.uri}")
-        this.fileId = parsedId
+        val partsParam = dataSpec.uri.getQueryParameter("parts")
+        val fileIds = if (!partsParam.isNullOrBlank()) {
+            partsParam.split(',').mapNotNull { it.trim().toIntOrNull() }.takeIf { it.isNotEmpty() } ?: listOf(parsedId)
+        } else {
+            listOf(parsedId)
+        }
 
         transferInitializing(dataSpec)
 
-        val file = runBlocking {
-            clientManager.send(TdApi.GetFile(parsedId)).getOrNull()
-        } ?: throw IOException("Unable to retrieve Telegram file metadata ($parsedId)")
+        val segs = mutableListOf<FileSegment>()
+        var runningOffset = 0L
 
-        val resolvedSize = file.expectedSize.takeIf { it > 0L } ?: file.size
-        totalFileSize = resolvedSize
-        localPath = file.local?.path?.takeIf { it.isNotBlank() }
+        runBlocking {
+            for (id in fileIds) {
+                val file = clientManager.send(TdApi.GetFile(id)).getOrNull()
+                    ?: throw IOException("Unable to retrieve Telegram file metadata ($id)")
+                val size = file.expectedSize.takeIf { it > 0L } ?: file.size.takeIf { it > 0L } ?: 1L
+                val start = runningOffset
+                val end = start + size
+                runningOffset = end
+                segs.add(
+                    FileSegment(
+                        fileId = id,
+                        startOffset = start,
+                        endOffset = end,
+                        size = size,
+                        localPath = file.local?.path?.takeIf { it.isNotBlank() },
+                        localFile = null
+                    )
+                )
+
+                if (file.local?.isDownloadingCompleted != true) {
+                    clientManager.sendFireAndForget(
+                        TdApi.DownloadFile(id, 32, 0, STREAM_CHUNK_LIMIT, false)
+                    )
+                }
+            }
+        }
+
+        segments = segs
+        totalFileSize = runningOffset
 
         bytesRemaining = when {
             dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
             totalFileSize > 0L -> (totalFileSize - currentPosition).coerceAtLeast(0L)
             else -> C.LENGTH_UNSET.toLong()
-        }
-
-        if (file.local?.isDownloadingCompleted != true) {
-            clientManager.sendFireAndForget(
-                TdApi.DownloadFile(parsedId, 32, currentPosition, STREAM_CHUNK_LIMIT, false)
-            )
         }
 
         transferStarted(dataSpec)
@@ -84,13 +115,24 @@ class TdLibDataSource(
         var lastDownloadKickMs = 0L
 
         while (!closed) {
-            val cached = clientManager.getCachedFileState(fileId)
-            if (cached?.localPath != null && localPath == null) {
-                localPath = cached.localPath
+            val segment = segments.firstOrNull { currentPosition >= it.startOffset && currentPosition < it.endOffset }
+            if (segment == null) {
+                return C.RESULT_END_OF_INPUT
             }
 
-            // Fast path: read directly from TDLib's local file when offset is available locally
-            val directRead = tryReadFromLocalDisk(buffer, offset, maxToRead, cached)
+            val localPos = currentPosition - segment.startOffset
+            val maxInSegment = min(maxToRead.toLong(), segment.endOffset - currentPosition).toInt()
+            if (maxInSegment <= 0) {
+                return C.RESULT_END_OF_INPUT
+            }
+
+            val cached = clientManager.getCachedFileState(segment.fileId)
+            if (cached?.localPath != null && segment.localPath == null) {
+                segment.localPath = cached.localPath
+            }
+
+            // Try read from local disk
+            val directRead = tryReadFromSegmentDisk(segment, buffer, offset, maxInSegment, localPos, cached)
             if (directRead > 0) {
                 currentPosition += directRead
                 if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
@@ -100,15 +142,15 @@ class TdLibDataSource(
                 return directRead
             }
 
-            // Fallback path: TdApi.ReadFilePart
+            // Fallback to TdApi.ReadFilePart
             val partResult = runBlocking {
                 clientManager.send(
-                    TdApi.ReadFilePart(fileId, currentPosition, maxToRead.toLong())
+                    TdApi.ReadFilePart(segment.fileId, localPos, maxInSegment.toLong())
                 ).getOrNull()
             }
             val data = partResult?.data
             if (data != null && data.isNotEmpty()) {
-                val actualRead = min(data.size, maxToRead)
+                val actualRead = min(data.size, maxInSegment)
                 System.arraycopy(data, 0, buffer, offset, actualRead)
                 currentPosition += actualRead
                 if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
@@ -119,21 +161,21 @@ class TdLibDataSource(
             }
 
             if (System.currentTimeMillis() > deadlineMs) {
-                throw IOException("Timed out waiting for Telegram stream at offset $currentPosition")
+                throw IOException("Timed out waiting for Telegram stream at position $currentPosition")
             }
 
             val now = System.currentTimeMillis()
             if (now - lastDownloadKickMs > 1_500L) {
                 lastDownloadKickMs = now
                 clientManager.sendFireAndForget(
-                    TdApi.DownloadFile(fileId, 32, currentPosition, STREAM_CHUNK_LIMIT, false)
+                    TdApi.DownloadFile(segment.fileId, 32, localPos, STREAM_CHUNK_LIMIT, false)
                 )
             }
 
             runBlocking {
                 withTimeoutOrNull(200L) {
                     clientManager.fileUpdates
-                        .filter { it.fileId == fileId }
+                        .filter { it.fileId == segment.fileId }
                         .firstOrNull()
                 }
             }
@@ -142,13 +184,15 @@ class TdLibDataSource(
         throw IOException("TdLibDataSource interrupted")
     }
 
-    private fun tryReadFromLocalDisk(
+    private fun tryReadFromSegmentDisk(
+        segment: FileSegment,
         buffer: ByteArray,
         offset: Int,
         maxToRead: Int,
+        localPos: Long,
         cached: com.example.data.model.FileDownloadState?
     ): Int {
-        val path = localPath ?: return -1
+        val path = segment.localPath ?: return -1
         val isCompleted = cached?.isDownloadingCompleted == true
         val availableEnd = if (cached != null) {
             cached.downloadOffset + cached.downloadedPrefixSize
@@ -156,19 +200,19 @@ class TdLibDataSource(
             -1L
         }
         val canReadFromDisk = isCompleted ||
-            (cached != null && currentPosition >= cached.downloadOffset && currentPosition < availableEnd)
+            (cached != null && localPos >= cached.downloadOffset && localPos < availableEnd)
 
         if (!canReadFromDisk) return -1
 
         return runCatching {
-            val raf = localFile ?: RandomAccessFile(path, "r").also { localFile = it }
+            val raf = segment.localFile ?: RandomAccessFile(path, "r").also { segment.localFile = it }
             val readableBytes = if (isCompleted) {
                 maxToRead
             } else {
-                min(maxToRead.toLong(), (availableEnd - currentPosition).coerceAtLeast(0L)).toInt()
+                min(maxToRead.toLong(), (availableEnd - localPos).coerceAtLeast(0L)).toInt()
             }
             if (readableBytes <= 0) return -1
-            raf.seek(currentPosition)
+            raf.seek(localPos)
             raf.read(buffer, offset, readableBytes)
         }.getOrDefault(-1)
     }
@@ -177,11 +221,12 @@ class TdLibDataSource(
 
     override fun close() {
         closed = true
-        if (fileId > 0) {
-            clientManager.sendFireAndForget(TdApi.CancelDownloadFile(fileId, false))
+        for (seg in segments) {
+            clientManager.sendFireAndForget(TdApi.CancelDownloadFile(seg.fileId, false))
+            runCatching { seg.localFile?.close() }
+            seg.localFile = null
         }
-        runCatching { localFile?.close() }
-        localFile = null
+        segments = emptyList()
         if (dataSpec != null) {
             dataSpec = null
             transferEnded()

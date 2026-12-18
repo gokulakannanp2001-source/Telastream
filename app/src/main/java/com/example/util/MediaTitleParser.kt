@@ -153,4 +153,40 @@ object MediaTitleParser {
             episodeTag = episodeTag
         )
     }
+
+    data class SplitPartInfo(
+        val baseTitle: String,
+        val partNumber: Int,
+        val extension: String
+    )
+
+    fun parseSplitPart(fileName: String): SplitPartInfo? {
+        val regex001 = Regex("^(.*?)[._-](\\d{3})$", RegexOption.IGNORE_CASE)
+        val regexPart = Regex("^(.*?)[._-]part[._-]?(\\d+)[._-]?(.*?)$", RegexOption.IGNORE_CASE)
+        val regexZ = Regex("^(.*?)[._-][zr](\\d{2})$", RegexOption.IGNORE_CASE)
+
+        val mPart = regexPart.find(fileName)
+        if (mPart != null) {
+            val base = mPart.groupValues[1].trim('.', '_', '-')
+            val partNum = mPart.groupValues[2].toIntOrNull() ?: 1
+            return SplitPartInfo(base, partNum, fileName.substringAfterLast('.', ""))
+        }
+
+        val m001 = regex001.find(fileName)
+        if (m001 != null) {
+            val base = m001.groupValues[1].trim('.', '_', '-')
+            val partNum = m001.groupValues[2].toIntOrNull() ?: 1
+            return SplitPartInfo(base, partNum, fileName.substringAfterLast('.', ""))
+        }
+
+        val mZ = regexZ.find(fileName)
+        if (mZ != null) {
+            val base = mZ.groupValues[1].trim('.', '_', '-')
+            val partNum = mZ.groupValues[2].toIntOrNull() ?: 1
+            return SplitPartInfo(base, partNum, fileName.substringAfterLast('.', ""))
+        }
+
+        return null
+    }
 }
+

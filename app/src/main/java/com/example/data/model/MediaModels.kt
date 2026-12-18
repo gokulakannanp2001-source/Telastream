@@ -67,9 +67,11 @@ data class TelegramMediaItem(
     val dateEpochSeconds: Long = 0L,
     val chatTitle: String = "",
     val resumePositionMs: Long = 0L,
-    val caption: String = ""
+    val caption: String = "",
+    val partFileIds: List<Int> = emptyList()
 ) {
     val stableKey: String get() = "${chatId}_$messageId"
+    val effectiveFileIds: List<Int> get() = partFileIds.ifEmpty { listOf(fileId) }
     val durationMs: Long get() = durationSeconds * 1000L
     val resolutionLabel: String?
         get() = when {

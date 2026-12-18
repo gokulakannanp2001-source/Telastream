@@ -201,6 +201,7 @@ fun PlayerScreen(
     var showQueuePanel by remember { mutableStateOf(false) }
     var showInfoCard by remember { mutableStateOf(false) }
     var availableTracks by remember { mutableStateOf<Tracks>(Tracks.EMPTY) }
+    var activeCues by remember(item.stableKey) { mutableStateOf<List<androidx.media3.common.text.Cue>>(emptyList()) }
     var lastInteractionStamp by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     val playPauseFocusRequester = remember { FocusRequester() }
@@ -353,6 +354,10 @@ fun PlayerScreen(
                 availableTracks = tracks
             }
 
+            override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
+                activeCues = cueGroup.cues
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 if (activeEngine != PlaybackEngine.EXO) return
                 if (!didAutoFallback) {
@@ -397,11 +402,13 @@ fun PlayerScreen(
         val uri = if (item.isDownloaded && !item.localPath.isNullOrBlank()) {
             Uri.fromFile(File(item.localPath))
         } else {
-            Uri.parse("tdlib://file/${item.fileId}")
+            val partsStr = if (item.effectiveFileIds.size > 1) "?parts=${item.effectiveFileIds.joinToString(",")}" else ""
+            Uri.parse("tdlib://file/${item.fileId}$partsStr")
         }
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .build()
         exoPlayer.volume = if (isMuted) 0f else 1f
         exoPlayer.setMediaItem(MediaItem.fromUri(uri))
@@ -663,6 +670,32 @@ fun PlayerScreen(
                     player = exoPlayer,
                     modifier = videoModifier
                 )
+            }
+
+            if (activeCues.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = if (showControls) 140.dp else 40.dp),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    Surface(
+                        color = Color(0xCC000000),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.2f))
+                    ) {
+                        val cueText = activeCues.mapNotNull { it.text }.joinToString("\n")
+                        if (cueText.isNotBlank()) {
+                            Text(
+                                text = cueText,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
             }
         } else if (item.mediaKind == MediaKind.AUDIO) {
             // Apple Music-style Now Playing Canvas for Audio Streams

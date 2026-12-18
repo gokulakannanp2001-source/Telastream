@@ -154,7 +154,7 @@ class TelegramMediaRepository(
         filter: MediaFilter
     ): List<TelegramMediaItem> {
         val deduplicated = messages.distinctBy { it.id }.sortedByDescending { it.date }
-        return deduplicated.mapNotNull { message ->
+        val mappedItems = deduplicated.mapNotNull { message ->
             mapMessageToMediaItem(message, chatTitle, photoCandidates)?.takeIf { item ->
                 when (filter) {
                     MediaFilter.ALL -> true
@@ -163,6 +163,40 @@ class TelegramMediaRepository(
                 }
             }
         }
+
+        val splitGroups = mutableMapOf<String, MutableList<Pair<Int, TelegramMediaItem>>>()
+        val singles = mutableListOf<TelegramMediaItem>()
+
+        for (item in mappedItems) {
+            val splitInfo = MediaTitleParser.parseSplitPart(item.fileName)
+            if (splitInfo != null && splitInfo.baseTitle.length >= 2) {
+                val groupKey = splitInfo.baseTitle.lowercase()
+                splitGroups.getOrPut(groupKey) { mutableListOf() }.add(splitInfo.partNumber to item)
+            } else {
+                singles.add(item)
+            }
+        }
+
+        val groupedItems = mutableListOf<TelegramMediaItem>()
+        for ((_, parts) in splitGroups) {
+            val sortedParts = parts.sortedBy { it.first }
+            if (sortedParts.size > 1) {
+                val firstItem = sortedParts.first().second
+                val allFileIds = sortedParts.map { it.second.fileId }
+                val totalSize = sortedParts.sumOf { it.second.fileSizeBytes }
+                val merged = firstItem.copy(
+                    title = MediaTitleParser.parse(firstItem.title, firstItem.fileName, firstItem.caption)?.cleanTitle ?: firstItem.title,
+                    fileSizeBytes = totalSize,
+                    partFileIds = allFileIds,
+                    durationSeconds = sortedParts.maxOfOrNull { it.second.durationSeconds } ?: 0
+                )
+                groupedItems.add(merged)
+            } else {
+                singles.add(sortedParts.first().second)
+            }
+        }
+
+        return (groupedItems + singles).sortedByDescending { it.dateEpochSeconds }
     }
 
     suspend fun loadFeaturedRecentMedia(chats: List<TelegramChatItem>): List<TelegramMediaItem> {
