@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +86,9 @@ fun AuthScreen(
     onClearError: () -> Unit,
     onResetAuth: () -> Unit,
     onRetryInit: () -> Unit,
+    onSaveCredentials: ((Int, String) -> Unit)? = null,
+    currentApiId: Int = 0,
+    currentApiHash: String = "",
     modifier: Modifier = Modifier
 ) {
     val isTv = isTelevisionDevice()
@@ -183,7 +187,11 @@ fun AuthScreen(
                     AnimatedContent(targetState = authState, label = "authStateTransition") { state ->
                         when (state) {
                             is TelegramAuthState.CredentialsMissing -> {
-                                CredentialsMissingContent()
+                                CredentialsMissingContent(
+                                    initialApiId = if (currentApiId > 0) currentApiId.toString() else "",
+                                    initialApiHash = if (currentApiHash != "YOUR_TELEGRAM_API_HASH") currentApiHash else "",
+                                    onSaveCredentials = onSaveCredentials ?: { _, _ -> }
+                                )
                             }
 
                             is TelegramAuthState.Initializing -> {
@@ -542,7 +550,15 @@ fun AuthScreen(
 }
 
 @Composable
-private fun CredentialsMissingContent() {
+private fun CredentialsMissingContent(
+    initialApiId: String,
+    initialApiHash: String,
+    onSaveCredentials: (Int, String) -> Unit
+) {
+    var apiIdInput by rememberSaveable { mutableStateOf(initialApiId) }
+    var apiHashInput by rememberSaveable { mutableStateOf(initialApiHash) }
+    var localError by rememberSaveable { mutableStateOf<String?>(null) }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -559,32 +575,118 @@ private fun CredentialsMissingContent() {
                 modifier = Modifier.padding(14.dp)
             )
         }
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Text(
             text = "Telegram API Credentials Required",
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "TeleStream connects directly to Telegram via TDLib without a middleman server. Create an app at my.telegram.org and add TELEGRAM_API_ID and TELEGRAM_API_HASH in your AI Studio Secrets panel, then rebuild.",
+            text = "Enter your Telegram App credentials from my.telegram.org below to connect, or add them on GitHub under Secrets or Variables.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(18.dp))
+
+        OutlinedTextField(
+            value = apiIdInput,
+            onValueChange = {
+                apiIdInput = it.filter { ch -> ch.isDigit() }
+                localError = null
+            },
+            label = { Text("Telegram API ID (e.g. 12345678)") },
+            placeholder = { Text("Numbers only") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Next
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("input_telegram_api_id")
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+
+        OutlinedTextField(
+            value = apiHashInput,
+            onValueChange = {
+                apiHashInput = it.trim()
+                localError = null
+            },
+            label = { Text("Telegram API HASH (32-character string)") },
+            placeholder = { Text("e.g. 0123456789abcdef0123456789abcdef") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Ascii,
+                imeAction = ImeAction.Done
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("input_telegram_api_hash")
+        )
+
+        if (localError != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = localError.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        Button(
+            onClick = {
+                val parsedId = apiIdInput.trim().toIntOrNull()
+                val trimmedHash = apiHashInput.trim()
+                when {
+                    parsedId == null || parsedId <= 0 -> {
+                        localError = "Please enter a valid numeric Telegram API ID"
+                    }
+                    trimmedHash.isBlank() || trimmedHash.length < 10 -> {
+                        localError = "Please enter a valid Telegram API HASH"
+                    }
+                    else -> {
+                        localError = null
+                        onSaveCredentials(parsedId, trimmedHash)
+                    }
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("btn_save_telegram_credentials")
+        ) {
+            Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Save & Connect")
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RoundedCornerShape(10.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                text = "TELEGRAM_API_ID=<your_numeric_id>\nTELEGRAM_API_HASH=<your_32_char_hash>",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(14.dp)
-            )
+            Column(modifier = Modifier.padding(12.dp)) {
+                Text(
+                    text = "Free API credentials in 1 minute:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "1. Open https://my.telegram.org and log in.\n2. Click 'API development tools'.\n3. Create an app (any title/shortname) and copy App api_id and App api_hash.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

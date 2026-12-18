@@ -40,13 +40,27 @@ jobs:
 
       - name: Prepare environment configuration (.env)
         env:
-          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
-          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          SECRET_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          SECRET_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          VAR_API_ID: ${{ vars.TELEGRAM_API_ID }}
+          VAR_API_HASH: ${{ vars.TELEGRAM_API_HASH }}
         run: |
-          if [ -n "$TELEGRAM_API_ID" ] && [ -n "$TELEGRAM_API_HASH" ]; then
-            printf "TELEGRAM_API_ID=%s\nTELEGRAM_API_HASH=%s\n" "$TELEGRAM_API_ID" "$TELEGRAM_API_HASH" > .env
+          API_ID="${SECRET_API_ID}"
+          if [ -z "$API_ID" ]; then
+            API_ID="${VAR_API_ID}"
+          fi
+
+          API_HASH="${SECRET_API_HASH}"
+          if [ -z "$API_HASH" ]; then
+            API_HASH="${VAR_API_HASH}"
+          fi
+
+          if [ -n "$API_ID" ] && [ -n "$API_HASH" ]; then
+            printf "TELEGRAM_API_ID=%s\nTELEGRAM_API_HASH=%s\n" "$API_ID" "$API_HASH" > .env
+            echo "Successfully loaded Telegram credentials into .env"
           elif [ -f .env.example ]; then
             cp .env.example .env
+            echo "No GitHub secret or variable found; copied .env.example (can be entered in-app)."
           else
             printf "TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=dummy\n" > .env
           fi
@@ -60,16 +74,30 @@ jobs:
             yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
-      - name: Build Debug APK
+      - name: Build Debug APKs
         run: |
-          ./gradlew :app:assembleDebug --stacktrace --no-daemon
-          ls -lh app/build/outputs/apk/debug/app-debug.apk
+          ./gradlew :app:assembleDebug -PabiSplits=true --stacktrace --no-daemon
+          ls -lh app/build/outputs/apk/debug/
 
-      - name: Upload Debug APK
+      - name: Upload 32-bit Android TV APK (Fire TV, Mi Box ~55 MB)
         uses: actions/upload-artifact@v4
         with:
-          name: telestream-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: telestream-tv-32bit-apk
+          path: app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
+          if-no-files-found: error
+
+      - name: Upload 64-bit Android TV & Phone APK (Shield, Chromecast 4K ~59 MB)
+        uses: actions/upload-artifact@v4
+        with:
+          name: telestream-tv-phone-64bit-apk
+          path: app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+          if-no-files-found: error
+
+      - name: Upload Universal APK (all architectures ~125 MB)
+        uses: actions/upload-artifact@v4
+        with:
+          name: telestream-universal-apk
+          path: app/build/outputs/apk/debug/app-universal-debug.apk
           if-no-files-found: error
 
       - name: Build Signed Release APK (if secrets configured)
@@ -82,14 +110,14 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
             export KEYSTORE_PATH="$GITHUB_WORKSPACE/my-upload-key.jks"
             ./gradlew :app:assembleRelease --stacktrace --no-daemon
-            ls -lh app/build/outputs/apk/release/app-release.apk
+            ls -lh app/build/outputs/apk/release/
           else
             echo "Skipping release APK (signing keystore secrets not set)."
           fi
 
-      - name: Upload Release APK
+      - name: Upload Release APKs (optional)
         uses: actions/upload-artifact@v4
         with:
-          name: telestream-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          name: telestream-release-apks
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: ignore

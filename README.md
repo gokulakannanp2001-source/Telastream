@@ -14,7 +14,10 @@ This repository includes `.github/workflows/android-build.yml`, which automatica
    - `KEYSTORE_BASE64` (base64-encoded `.jks` keystore with key alias `upload`)
    - `STORE_PASSWORD`
    - `KEY_PASSWORD`
-4. Open the **Actions** tab -> **Build Android APK** -> download **`telestream-debug-apk`** from **Artifacts**.
+4. Open the **Actions** tab -> **Build Android APK** -> choose your APK under **Artifacts**:
+   - **`telestream-tv-32bit-apk` (~55 MB)**: Recommended for most Android TVs & TV sticks (Amazon Fire TV Stick, Google Chromecast HD, Xiaomi Mi Box, smart TVs).
+   - **`telestream-tv-phone-64bit-apk` (~59 MB)**: Recommended for 64-bit devices (Nvidia Shield, Chromecast 4K, Fire TV Cube 3rd Gen, Android phones/tablets).
+   - **`telestream-universal-apk` (~125 MB)**: Universal installer that includes all architectures.
 
 ## Compile APK Locally
 

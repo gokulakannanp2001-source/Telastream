@@ -124,7 +124,10 @@ fun TeleStreamApp(
             onRetryInit = {
                 viewModel.clearAuthError()
                 viewModel.clientManager.initialize(forceRestart = true)
-            }
+            },
+            onSaveCredentials = viewModel::saveTelegramCredentials,
+            currentApiId = viewModel.clientManager.apiId,
+            currentApiHash = viewModel.clientManager.apiHash
         )
         return
     }

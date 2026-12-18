@@ -162,6 +162,11 @@ class TeleStreamViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun saveTelegramCredentials(apiId: Int, apiHash: String) {
+        clearAuthError()
+        clientManager.saveCredentialsAndInitialize(apiId, apiHash)
+    }
+
     fun requestQrLogin() {
         viewModelScope.launch {
             _authBusy.value = true

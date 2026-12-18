@@ -49,11 +49,34 @@ class TelegramClientManager(private val context: Context) {
     var currentUserId: Long = 0L
         private set
 
-    private val apiId: Int = BuildConfig.TELEGRAM_API_ID.trim().toIntOrNull() ?: 0
-    private val apiHash: String = BuildConfig.TELEGRAM_API_HASH.trim()
+    private val credPrefs by lazy {
+        context.getSharedPreferences("telegram_api_credentials", Context.MODE_PRIVATE)
+    }
+
+    val apiId: Int
+        get() {
+            val saved = credPrefs.getInt("custom_api_id", 0)
+            if (saved > 0) return saved
+            return BuildConfig.TELEGRAM_API_ID.trim().toIntOrNull() ?: 0
+        }
+
+    val apiHash: String
+        get() {
+            val saved = credPrefs.getString("custom_api_hash", null)?.trim()
+            if (!saved.isNullOrBlank()) return saved
+            return BuildConfig.TELEGRAM_API_HASH.trim()
+        }
 
     val hasValidCredentials: Boolean
         get() = apiId > 0 && apiHash.isNotBlank() && apiHash != "YOUR_TELEGRAM_API_HASH"
+
+    fun saveCredentialsAndInitialize(id: Int, hash: String) {
+        credPrefs.edit()
+            .putInt("custom_api_id", id)
+            .putString("custom_api_hash", hash.trim())
+            .apply()
+        initialize(forceRestart = true)
+    }
 
     fun initialize(forceRestart: Boolean = false) {
         if (!hasValidCredentials) {
