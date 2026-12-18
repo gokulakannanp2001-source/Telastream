@@ -160,6 +160,16 @@ class TeleStreamViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                kotlinx.coroutines.delay(45_000L)
+                val limit = preferences.value.cacheLimitMb
+                if (limit > 0) {
+                    clientManager.optimizeStorage(limitMb = limit, protectRecentSeconds = 0)
+                    _storageBytes.value = clientManager.getTdlibStorageBytes()
+                }
+            }
+        }
     }
 
     fun saveTelegramCredentials(apiId: Int, apiHash: String) {
@@ -500,7 +510,7 @@ class TeleStreamViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch(Dispatchers.IO) {
             val limitMb = preferences.value.cacheLimitMb
             if (limitMb > 0) {
-                clientManager.optimizeStorage(limitMb = limitMb, protectRecentSeconds = 60)
+                clientManager.optimizeStorage(limitMb = limitMb, protectRecentSeconds = 0)
             }
             _storageBytes.value = clientManager.getTdlibStorageBytes()
         }

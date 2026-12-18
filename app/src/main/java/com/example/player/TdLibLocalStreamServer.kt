@@ -180,8 +180,9 @@ class TdLibLocalStreamServer(
         var raf: RandomAccessFile? = null
         val buffer = ByteArray(64 * 1024)
 
+        val streamChunkLimit = 24L * 1024L * 1024L
         clientManager.sendFireAndForget(
-            TdApi.DownloadFile(fileId, 32, offset, 0L, false)
+            TdApi.DownloadFile(fileId, 32, offset, streamChunkLimit, false)
         )
 
         try {
@@ -237,7 +238,7 @@ class TdLibLocalStreamServer(
                 }
 
                 clientManager.sendFireAndForget(
-                    TdApi.DownloadFile(fileId, 32, offset, 0L, false)
+                    TdApi.DownloadFile(fileId, 32, offset, streamChunkLimit, false)
                 )
                 runBlocking {
                     withTimeoutOrNull(250L) {
@@ -249,6 +250,7 @@ class TdLibLocalStreamServer(
             }
         } finally {
             runCatching { raf?.close() }
+            clientManager.sendFireAndForget(TdApi.CancelDownloadFile(fileId, false))
         }
     }
 

@@ -19,7 +19,7 @@ data class PlayerPreferences(
     val autoPlayNext: Boolean = true,
     val showDebugHud: Boolean = true,
     val useTvLayout: Boolean = true,
-    val cacheLimitMb: Int = 0
+    val cacheLimitMb: Int = 500
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -39,7 +39,7 @@ class UserPreferencesRepository(private val context: Context) {
             autoPlayNext = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
             showDebugHud = prefs[Keys.SHOW_DEBUG_HUD] ?: true,
             useTvLayout = prefs[Keys.USE_TV_LAYOUT] ?: true,
-            cacheLimitMb = prefs[Keys.CACHE_LIMIT_MB] ?: 0
+            cacheLimitMb = prefs[Keys.CACHE_LIMIT_MB] ?: 500
         )
     }
 

@@ -3,8 +3,11 @@ package com.example.ui.components
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -65,9 +68,11 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -77,6 +82,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.ChatCategory
 import com.example.data.model.MediaKind
@@ -110,8 +117,8 @@ fun TvFocusPillButton(
     var isFocused by remember { mutableStateOf(false) }
 
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.06f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+        targetValue = if (isFocused) 1.05f else 1.0f,
+        animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
         label = "pillScale"
     )
     val containerColor by animateColorAsState(
@@ -122,6 +129,7 @@ fun TvFocusPillButton(
             isSelected -> Color.White.copy(alpha = 0.24f)
             else -> extColors.frostedPill
         },
+        animationSpec = tween(durationMillis = 80),
         label = "pillBg"
     )
     val contentColor by animateColorAsState(
@@ -130,6 +138,7 @@ fun TvFocusPillButton(
             isFocused || isPrimary -> Color(0xFF090C12)
             else -> Color.White
         },
+        animationSpec = tween(durationMillis = 80),
         label = "pillFg"
     )
     val borderStroke = when {
@@ -147,11 +156,10 @@ fun TvFocusPillButton(
         contentColor = contentColor,
         border = borderStroke,
         modifier = modifier
-            .scale(scale)
-            .then(
-                if (isFocused) Modifier.shadow(14.dp, RoundedCornerShape(50), ambientColor = Color.White, spotColor = Color.White)
-                else Modifier
-            )
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .onFocusChanged { isFocused = it.isFocused }
             .height(48.dp)
     ) {
@@ -196,8 +204,8 @@ fun TvFocusIconButton(
     var isFocused by remember { mutableStateOf(false) }
 
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.12f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 450f),
+        targetValue = if (isFocused) 1.08f else 1.0f,
+        animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
         label = "iconScale"
     )
     val bgColor by animateColorAsState(
@@ -208,6 +216,7 @@ fun TvFocusIconButton(
             isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
             else -> extColors.frostedPill
         },
+        animationSpec = tween(durationMillis = 80),
         label = "iconBg"
     )
     val fgColor = when {
@@ -231,7 +240,10 @@ fun TvFocusIconButton(
             else -> null
         },
         modifier = modifier
-            .scale(scale)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .size(sizeDp.coerceAtLeast(48).dp)
             .onFocusChanged { isFocused = it.isFocused }
     ) {
@@ -258,12 +270,13 @@ fun MediaPosterCard(
     val extColors = LocalTeleStreamColors.current
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f),
+        targetValue = if (isFocused) 1.04f else 1.0f,
+        animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
         label = "mediaCardScale"
     )
     val borderColor by animateColorAsState(
         targetValue = if (isFocused) Color.White else Color.White.copy(alpha = 0.14f),
+        animationSpec = tween(durationMillis = 80),
         label = "mediaCardBorder"
     )
 
@@ -274,15 +287,28 @@ fun MediaPosterCard(
         else -> null
     }
 
+    val context = LocalContext.current
+    val imageRequest = remember(imageModel) {
+        if (imageModel == null) null
+        else {
+            ImageRequest.Builder(context)
+                .data(imageModel)
+                .size(300, 450)
+                .crossfade(false)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .build()
+        }
+    }
+
     Column(modifier = modifier) {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .scale(scale)
-                .then(
-                    if (isFocused) Modifier.shadow(18.dp, MaterialTheme.shapes.medium, ambientColor = Color.White, spotColor = Color.White.copy(alpha = 0.45f))
-                    else Modifier
-                )
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
                 .onFocusChanged { isFocused = it.isFocused }
                 .focusable()
                 .combinedClickable(
@@ -292,9 +318,9 @@ fun MediaPosterCard(
                 .testTag("media_card_${item.stableKey}"),
             shape = MaterialTheme.shapes.medium,
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer
+                containerColor = if (isFocused) Color(0xFF263044) else MaterialTheme.colorScheme.surfaceContainer
             ),
-            border = BorderStroke(if (isFocused) 2.5.dp else 1.dp, borderColor)
+            border = BorderStroke(if (isFocused) 3.dp else 1.dp, borderColor)
         ) {
             Box(
                 modifier = Modifier
@@ -302,9 +328,9 @@ fun MediaPosterCard(
                     .aspectRatio(cardAspectRatio)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
-                if (imageModel != null) {
+                if (imageRequest != null) {
                     AsyncImage(
-                        model = imageModel,
+                        model = imageRequest,
                         contentDescription = item.matchedTitle ?: item.title,
                         contentScale = ContentScale.Crop,
                         alignment = Alignment.TopCenter,
@@ -555,7 +581,7 @@ fun ChatChannelCard(
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.035f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f),
+        animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
         label = "chatCardScale"
     )
     val borderColor by animateColorAsState(
@@ -564,6 +590,7 @@ fun ChatChannelCard(
             chat.isPinnedLocally -> extColors.streamGreen.copy(alpha = 0.55f)
             else -> Color.White.copy(alpha = 0.12f)
         },
+        animationSpec = tween(durationMillis = 80),
         label = "chatCardBorder"
     )
 
@@ -575,7 +602,10 @@ fun ChatChannelCard(
         Card(
             modifier = Modifier
                 .weight(1f)
-                .scale(scale)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
                 .onFocusChanged { isFocused = it.isFocused }
                 .focusable()
                 .clickable(onClick = onClick)
@@ -711,15 +741,31 @@ fun AppleTvHeroShowcase(
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            AnimatedContent(targetState = leadItem?.stableKey ?: "empty", label = "heroBackdrop") { _ ->
-                val heroBgModel: Any? = when {
-                    !leadItem?.thumbnailPath.isNullOrBlank() -> File(leadItem!!.thumbnailPath!!)
-                    !leadItem?.posterUrl.isNullOrBlank() -> leadItem!!.posterUrl
-                    else -> null
+            val heroBgModel: Any? = when {
+                !leadItem?.thumbnailPath.isNullOrBlank() -> File(leadItem.thumbnailPath!!)
+                !leadItem?.posterUrl.isNullOrBlank() -> leadItem.posterUrl
+                else -> null
+            }
+            val context = LocalContext.current
+            val heroImageRequest = remember(heroBgModel) {
+                if (heroBgModel == null) null
+                else {
+                    ImageRequest.Builder(context)
+                        .data(heroBgModel)
+                        .size(960, 540)
+                        .crossfade(120)
+                        .build()
                 }
-                if (heroBgModel != null) {
+            }
+
+            AnimatedContent(
+                targetState = leadItem?.stableKey ?: "empty",
+                transitionSpec = { androidx.compose.animation.fadeIn(animationSpec = tween(120)) togetherWith androidx.compose.animation.fadeOut(animationSpec = tween(120)) },
+                label = "heroBackdrop"
+            ) { _ ->
+                if (heroImageRequest != null) {
                     AsyncImage(
-                        model = heroBgModel,
+                        model = heroImageRequest,
                         contentDescription = leadItem?.matchedTitle ?: leadItem?.title,
                         contentScale = ContentScale.Crop,
                         alignment = Alignment.TopCenter,

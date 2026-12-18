@@ -410,10 +410,10 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val cacheOptions = listOf(
+                            300 to "300 MB",
                             500 to "500 MB",
                             1024 to "1 GB",
                             2048 to "2 GB",
-                            5120 to "5 GB",
                             0 to "Unlimited"
                         )
                         cacheOptions.forEach { (limitMb, label) ->

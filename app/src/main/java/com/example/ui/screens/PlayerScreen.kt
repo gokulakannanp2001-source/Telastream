@@ -1194,6 +1194,11 @@ fun PlayerScreen(
                     .buildUpon()
                     .setTrackTypeDisabled(group.type, false)
                     .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIndex))
+                    .also { builder ->
+                        if (group.type == C.TRACK_TYPE_TEXT) {
+                            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        }
+                    }
                     .build()
                 if (exoPlayer.playbackState == Player.STATE_IDLE) {
                     exoPlayer.prepare()

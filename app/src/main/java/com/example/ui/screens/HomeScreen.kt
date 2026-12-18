@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -54,13 +56,16 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.local.WatchHistoryEntity
 import com.example.data.model.MediaKind
@@ -442,24 +447,26 @@ private fun ContinueWatchingCard(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.055f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f),
+        targetValue = if (isFocused) 1.04f else 1.0f,
+        animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
         label = "historyCardScale"
     )
     val borderColor by animateColorAsState(
         targetValue = if (isFocused) Color.White else Color.White.copy(alpha = 0.12f),
+        animationSpec = tween(durationMillis = 80),
         label = "historyCardBorder"
     )
+
+    val context = LocalContext.current
 
     Column(modifier = Modifier.width(cardWidth)) {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .scale(scale)
-                .then(
-                    if (isFocused) Modifier.shadow(18.dp, MaterialTheme.shapes.medium, ambientColor = Color.White, spotColor = Color.White.copy(alpha = 0.45f))
-                    else Modifier
-                )
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
                 .onFocusChanged { isFocused = it.isFocused }
                 .focusable()
                 .combinedClickable(
@@ -468,8 +475,10 @@ private fun ContinueWatchingCard(
                 )
                 .testTag("history_card_${entry.stableKey}"),
             shape = MaterialTheme.shapes.medium,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            border = BorderStroke(if (isFocused) 2.5.dp else 1.dp, borderColor)
+            colors = CardDefaults.cardColors(
+                containerColor = if (isFocused) Color(0xFF263044) else MaterialTheme.colorScheme.surfaceContainer
+            ),
+            border = BorderStroke(if (isFocused) 3.dp else 1.dp, borderColor)
         ) {
             Box(
                 modifier = Modifier
@@ -482,9 +491,19 @@ private fun ContinueWatchingCard(
                     !entry.posterUrl.isNullOrBlank() -> entry.posterUrl
                     else -> null
                 }
-                if (historyImageModel != null) {
+                val imageRequest = remember(historyImageModel) {
+                    if (historyImageModel == null) null
+                    else {
+                        ImageRequest.Builder(context)
+                            .data(historyImageModel)
+                            .size(320, 180)
+                            .crossfade(false)
+                            .build()
+                    }
+                }
+                if (imageRequest != null) {
                     AsyncImage(
-                        model = historyImageModel,
+                        model = imageRequest,
                         contentDescription = entry.title,
                         contentScale = ContentScale.Crop,
                         alignment = Alignment.TopCenter,

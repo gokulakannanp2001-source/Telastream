@@ -299,7 +299,7 @@ class TelegramClientManager(private val context: Context) {
 
     suspend fun optimizeStorage(
         limitMb: Int,
-        protectRecentSeconds: Int = 60
+        protectRecentSeconds: Int = 0
     ): Result<Long> {
         val sizeBytes = if (limitMb > 0) limitMb.toLong() * 1024L * 1024L else 0L
         val ttlSeconds = if (limitMb == 0 && protectRecentSeconds == 0) 0 else -1
@@ -314,9 +314,33 @@ class TelegramClientManager(private val context: Context) {
             false,
             0
         )
-        return send<TdApi.StorageStatistics>(request).map {
-            getTdlibStorageBytes()
+        val tdlibResult = runCatching { send<TdApi.StorageStatistics>(request) }
+
+        // Hard disk enforcement: ensure disk size actually obeys the limit
+        if (limitMb > 0) {
+            val limitBytes = limitMb.toLong() * 1024L * 1024L
+            val targetBytes = (limitBytes * 0.85).toLong() // leave 15% headroom
+            val baseDir = File(context.filesDir, "tdlib/files")
+            if (baseDir.exists()) {
+                var currentBytes = getTdlibStorageBytes()
+                if (currentBytes > limitBytes) {
+                    val candidateFiles = baseDir.walkTopDown()
+                        .filter { it.isFile && !it.name.endsWith(".db") && !it.name.endsWith(".db-wal") }
+                        .sortedBy { it.lastModified() } // oldest first
+                        .toList()
+
+                    for (file in candidateFiles) {
+                        if (currentBytes <= targetBytes) break
+                        val length = file.length()
+                        if (file.delete()) {
+                            currentBytes -= length
+                        }
+                    }
+                }
+            }
         }
+
+        return Result.success(getTdlibStorageBytes())
     }
 
     private companion object {

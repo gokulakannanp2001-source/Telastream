@@ -32,6 +32,7 @@ class TdLibDataSource(
 
     @Volatile
     private var closed = false
+    private val STREAM_CHUNK_LIMIT = 24L * 1024L * 1024L
 
     override fun open(dataSpec: DataSpec): Long {
         this.dataSpec = dataSpec
@@ -60,7 +61,7 @@ class TdLibDataSource(
 
         if (file.local?.isDownloadingCompleted != true) {
             clientManager.sendFireAndForget(
-                TdApi.DownloadFile(parsedId, 32, currentPosition, 0L, false)
+                TdApi.DownloadFile(parsedId, 32, currentPosition, STREAM_CHUNK_LIMIT, false)
             )
         }
 
@@ -125,7 +126,7 @@ class TdLibDataSource(
             if (now - lastDownloadKickMs > 1_500L) {
                 lastDownloadKickMs = now
                 clientManager.sendFireAndForget(
-                    TdApi.DownloadFile(fileId, 32, currentPosition, 0L, false)
+                    TdApi.DownloadFile(fileId, 32, currentPosition, STREAM_CHUNK_LIMIT, false)
                 )
             }
 
@@ -176,6 +177,9 @@ class TdLibDataSource(
 
     override fun close() {
         closed = true
+        if (fileId > 0) {
+            clientManager.sendFireAndForget(TdApi.CancelDownloadFile(fileId, false))
+        }
         runCatching { localFile?.close() }
         localFile = null
         if (dataSpec != null) {
