@@ -28,6 +28,7 @@ jobs:
 
       - name: Accept Android SDK licenses
         run: |
+          set +o pipefail
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
 
       - name: Restore debug keystore
@@ -61,17 +62,20 @@ jobs:
           if-no-files-found: error
 
       - name: Build Signed Release APK (optional)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
         env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$KEYSTORE_PATH"
-          ./gradlew :app:assembleRelease --no-daemon
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            ./gradlew :app:assembleRelease --no-daemon
+          else
+            echo "Skipping release APK (signing secrets not configured)."
+          fi
 
       - name: Upload Release APK (optional)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: telestream-release-apk
