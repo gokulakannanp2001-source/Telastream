@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">TeleStream</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_channels">Channels</string>
+    <string name="nav_downloads">Downloads</string>
+    <string name="nav_settings">Settings</string>
+    <string name="cd_app_logo">TeleStream logo</string>
+    <string name="cd_play_media">Play media</string>
+    <string name="cd_pause_media">Pause media</string>
+    <string name="cd_rewind_media">Rewind</string>
+    <string name="cd_forward_media">Fast forward</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_pin_channel">Select or unselect channel for Home</string>
+    <string name="cd_search">Search media</string>
+    <string name="cd_refresh">Refresh</string>
+    <string name="cd_qr_code">Telegram QR login code</string>
+    <string name="cd_aspect_mode">Cycle video resize mode</string>
+    <string name="cd_speed_mode">Cycle playback speed</string>
+    <string name="cd_lock_controls">Lock player controls</string>
+    <string name="cd_audio_tracks">Select audio or subtitle track</string>
+    <string name="cd_media_details">View media details</string>
+    <string name="cd_mute_audio">Toggle audio mute</string>
+    <string name="cd_up_next_queue">Open Up Next playlist</string>
+    <string name="cd_stream_info">Toggle stream technical info</string>
+</resources>
