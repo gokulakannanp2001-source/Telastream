@@ -4,7 +4,7 @@ Android Mobile, Tablet, and Android TV media player for streaming Telegram video
 
 ## Compile APK on GitHub (GitHub Actions)
 
-This repository includes `.github/workflows/build-apk.yml`, which automatically runs unit tests and compiles `app-debug.apk` on every push to `main`/`master`, pull request, or manual trigger from the **Actions** tab.
+This repository includes `.github/workflows/android-build.yml`, which automatically compiles `app-debug.apk` on every push to `main`/`master`, pull request, or manual trigger from the **Actions** tab.
 
 1. Push this project to GitHub.
 2. *(Optional)* To bake your Telegram API credentials into the GitHub-compiled APK, open **Settings -> Secrets and variables -> Actions** in your GitHub repository and add:
