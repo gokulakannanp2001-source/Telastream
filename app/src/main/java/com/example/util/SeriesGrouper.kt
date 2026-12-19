@@ -1,9 +1,11 @@
 package com.example.util
 
+import androidx.compose.runtime.Immutable
 import com.example.data.model.MediaKind
 import com.example.data.model.TelegramMediaItem
 import java.util.Locale
 
+@Immutable
 data class SeriesEpisodeGroup(
     val badge: String,
     val season: Int,
@@ -19,12 +21,14 @@ data class SeriesEpisodeGroup(
     val hasMultipleVersions: Boolean get() = versions.size > 1
 }
 
+@Immutable
 sealed interface CatalogEntry {
     val key: String
     val representative: TelegramMediaItem
     val displayTitle: String
     val year: Int?
 
+    @Immutable
     data class Movie(
         val versions: List<TelegramMediaItem>,
         val movieKey: String = versions.first().stableKey
@@ -46,6 +50,7 @@ sealed interface CatalogEntry {
         val versionCount: Int get() = versions.size
     }
 
+    @Immutable
     data class Series(
         val seriesKey: String,
         val seriesTitle: String,

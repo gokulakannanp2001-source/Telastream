@@ -6,9 +6,11 @@ import android.util.Log
 import com.example.BuildConfig
 import com.example.data.model.FileDownloadState
 import com.example.data.model.TelegramAuthState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -17,6 +19,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.drinkless.tdlib.Client
 import org.drinkless.tdlib.TdApi
 import java.io.File
@@ -36,14 +41,25 @@ class TelegramClientManager(private val context: Context) {
     private val _fileCache = MutableStateFlow<Map<Int, FileDownloadState>>(emptyMap())
     val fileCache: StateFlow<Map<Int, FileDownloadState>> = _fileCache.asStateFlow()
 
+    private val clientMutex = Mutex()
+
     @Volatile
     private var client: Client? = null
+
+    @Volatile
+    private var clientGeneration: Long = 0L
+
+    @Volatile
+    private var sentParamsForGen: Long = -1L
 
     @Volatile
     private var lastRawAuthState: TdApi.AuthorizationState? = null
 
     @Volatile
-    private var initializing = false
+    private var closeDeferred: CompletableDeferred<Unit>? = null
+
+    @Volatile
+    private var closingForRestart = false
 
     @Volatile
     var currentUserId: Long = 0L
@@ -83,83 +99,147 @@ class TelegramClientManager(private val context: Context) {
             _authState.value = TelegramAuthState.CredentialsMissing
             return
         }
-        if (forceRestart && client != null) {
-            val oldClient = client
-            client = null
-            runCatching { oldClient?.send(TdApi.Close(), null) }
-        }
-        if (client != null) {
+        // Fast path: reuse live singleton session immediately on Activity/ViewModel recreation
+        if (!forceRestart && client != null) {
             if (_authState.value is TelegramAuthState.Error &&
                 lastRawAuthState is TdApi.AuthorizationStateWaitTdlibParameters
             ) {
                 _authState.value = TelegramAuthState.Initializing
-                sendTdlibParameters()
+                sendTdlibParameters(client, clientGeneration)
             }
             return
         }
-        if (initializing) return
-        initializing = true
-        _authState.value = TelegramAuthState.Initializing
 
         scope.launch {
-            try {
-                runCatching {
-                    System.loadLibrary("tdjni")
+            clientMutex.withLock {
+                if (!hasValidCredentials) {
+                    _authState.value = TelegramAuthState.CredentialsMissing
+                    return@withLock
                 }
-                runCatching {
-                    Client.execute(TdApi.SetLogVerbosityLevel(1))
-                }
-                client = Client.create(
-                    { obj ->
-                        runCatching { handleUpdate(obj) }
-                            .onFailure { Log.e(TAG, "Update handler error", it) }
-                    },
-                    { err ->
-                        Log.e(TAG, "TDLib update exception", err)
-                        if (_authState.value is TelegramAuthState.Initializing) {
-                            _authState.value = TelegramAuthState.Error(
-                                err?.message ?: "Unexpected TDLib error"
-                            )
-                        }
-                    },
-                    { err ->
-                        Log.e(TAG, "TDLib background exception", err)
-                        if (_authState.value is TelegramAuthState.Initializing) {
-                            _authState.value = TelegramAuthState.Error(
-                                err?.message ?: "TDLib background error"
-                            )
-                        }
+
+                val existing = client
+                if (!forceRestart && existing != null) {
+                    if (_authState.value is TelegramAuthState.Error &&
+                        lastRawAuthState is TdApi.AuthorizationStateWaitTdlibParameters
+                    ) {
+                        _authState.value = TelegramAuthState.Initializing
+                        sendTdlibParameters(existing, clientGeneration)
                     }
-                )
-            } catch (t: Throwable) {
-                Log.e(TAG, "Failed to initialize TDLib", t)
-                _authState.value = TelegramAuthState.Error(
-                    t.message ?: "Unable to load TDLib native engine"
-                )
-            } finally {
-                initializing = false
+                    return@withLock
+                }
+
+                if (forceRestart && existing != null) {
+                    closingForRestart = true
+                    _authState.value = TelegramAuthState.Initializing
+                    val deferred = CompletableDeferred<Unit>()
+                    closeDeferred = deferred
+                    client = null
+                    clientGeneration++
+                    runCatching { existing.send(TdApi.Close(), null) }
+                    // Wait for TDLib to fully release td.binlog before opening a new Client
+                    withTimeoutOrNull(5_000L) { deferred.await() }
+                    closeDeferred = null
+                    closingForRestart = false
+                    delay(150L)
+                }
+
+                _authState.value = TelegramAuthState.Initializing
+                try {
+                    runCatching {
+                        System.loadLibrary("tdjni")
+                    }
+                    runCatching {
+                        Client.execute(TdApi.SetLogVerbosityLevel(1))
+                    }
+                    val gen = ++clientGeneration
+                    var createdClient: Client? = null
+                    createdClient = Client.create(
+                        { obj ->
+                            runCatching { handleUpdate(obj, gen, createdClient) }
+                                .onFailure { Log.e(TAG, "Update handler error", it) }
+                        },
+                        { err ->
+                            if (gen != clientGeneration) return@create
+                            Log.e(TAG, "TDLib update exception", err)
+                            if (_authState.value is TelegramAuthState.Initializing) {
+                                _authState.value = TelegramAuthState.Error(
+                                    err?.message ?: "Unexpected TDLib error"
+                                )
+                            }
+                        },
+                        { err ->
+                            if (gen != clientGeneration) return@create
+                            Log.e(TAG, "TDLib background exception", err)
+                            if (_authState.value is TelegramAuthState.Initializing) {
+                                _authState.value = TelegramAuthState.Error(
+                                    err?.message ?: "TDLib background error"
+                                )
+                            }
+                        }
+                    )
+                    client = createdClient
+                    // In case WaitTdlibParameters arrived before createdClient was assigned
+                    if (lastRawAuthState is TdApi.AuthorizationStateWaitTdlibParameters &&
+                        _authState.value is TelegramAuthState.Initializing &&
+                        sentParamsForGen != gen
+                    ) {
+                        sendTdlibParameters(createdClient, gen)
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Failed to initialize TDLib", t)
+                    _authState.value = TelegramAuthState.Error(
+                        t.message ?: "Unable to load TDLib native engine"
+                    )
+                }
             }
         }
     }
 
-    private fun handleUpdate(obj: TdApi.Object) {
+    private fun handleUpdate(obj: TdApi.Object, gen: Long, sourceClient: Client?) {
         when (obj) {
             is TdApi.UpdateAuthorizationState -> {
-                handleAuthStateUpdate(obj.authorizationState)
+                handleAuthStateUpdate(obj.authorizationState, gen, sourceClient)
             }
             is TdApi.UpdateFile -> {
+                if (gen != clientGeneration) return
                 val state = obj.file.toDownloadState()
-                _fileCache.value = _fileCache.value + (state.fileId to state)
-                _fileUpdates.tryEmit(state)
+                val prev = _fileCache.value[state.fileId]
+                val meaningfulChange = prev == null ||
+                    prev.isDownloadingCompleted != state.isDownloadingCompleted ||
+                    prev.isDownloadingActive != state.isDownloadingActive ||
+                    prev.localPath != state.localPath ||
+                    (state.downloadedSize - prev.downloadedSize) >= 512L * 1024L ||
+                    (state.totalSize > 0L &&
+                        ((state.downloadedSize * 50L) / state.totalSize) != ((prev.downloadedSize * 50L) / state.totalSize))
+                if (meaningfulChange) {
+                    _fileCache.value = _fileCache.value + (state.fileId to state)
+                    _fileUpdates.tryEmit(state)
+                }
             }
         }
     }
 
-    private fun handleAuthStateUpdate(state: TdApi.AuthorizationState) {
+    private fun handleAuthStateUpdate(
+        state: TdApi.AuthorizationState,
+        gen: Long,
+        sourceClient: Client?
+    ) {
+        if (state is TdApi.AuthorizationStateClosed) {
+            closeDeferred?.complete(Unit)
+            if (gen == clientGeneration) {
+                client = null
+                lastRawAuthState = state
+                if (!closingForRestart) {
+                    _authState.value = TelegramAuthState.LoggedOut
+                }
+            }
+            return
+        }
+        if (gen != clientGeneration) return
         lastRawAuthState = state
         when (state) {
             is TdApi.AuthorizationStateWaitTdlibParameters -> {
-                sendTdlibParameters()
+                sendTdlibParameters(sourceClient ?: client, gen)
             }
             is TdApi.AuthorizationStateWaitPhoneNumber -> {
                 _authState.value = TelegramAuthState.WaitPhoneOrQr
@@ -177,6 +257,7 @@ class TelegramClientManager(private val context: Context) {
             is TdApi.AuthorizationStateReady -> {
                 scope.launch {
                     val meResult = send(TdApi.GetMe())
+                    if (gen != clientGeneration) return@launch
                     meResult.onSuccess { user ->
                         currentUserId = user.id
                         val fullName = listOf(user.firstName, user.lastName)
@@ -200,15 +281,18 @@ class TelegramClientManager(private val context: Context) {
             is TdApi.AuthorizationStateLoggingOut -> {
                 _authState.value = TelegramAuthState.Initializing
             }
-            is TdApi.AuthorizationStateClosed -> {
-                client = null
-                _authState.value = TelegramAuthState.LoggedOut
-            }
             else -> Unit
         }
     }
 
-    private fun sendTdlibParameters() {
+    private fun sendTdlibParameters(targetClient: Client?, gen: Long, attempt: Int = 0) {
+        if (targetClient == null || gen != clientGeneration) return
+        if (attempt == 0) {
+            synchronized(this) {
+                if (sentParamsForGen == gen) return
+                sentParamsForGen = gen
+            }
+        }
         val baseDir = File(context.filesDir, "tdlib").apply { mkdirs() }
         val filesDir = File(baseDir, "files").apply { mkdirs() }
         val request = TdApi.SetTdlibParameters().apply {
@@ -227,9 +311,18 @@ class TelegramClientManager(private val context: Context) {
             systemVersion = Build.VERSION.RELEASE?.takeIf { it.isNotBlank() } ?: "Android"
             applicationVersion = "1.0.0"
         }
-        client?.send(request) { result ->
+        targetClient.send(request) { result ->
+            if (gen != clientGeneration) return@send
             if (result is TdApi.Error) {
-                _authState.value = TelegramAuthState.Error("${result.code}: ${result.message}")
+                val isLockError = result.message.contains("Can't lock file", ignoreCase = true)
+                if (isLockError && attempt < 4) {
+                    scope.launch {
+                        delay(300L * (attempt + 1))
+                        sendTdlibParameters(targetClient, gen, attempt + 1)
+                    }
+                } else {
+                    _authState.value = TelegramAuthState.Error("${result.code}: ${result.message}")
+                }
             }
         }
     }
@@ -343,8 +436,17 @@ class TelegramClientManager(private val context: Context) {
         return Result.success(getTdlibStorageBytes())
     }
 
-    private companion object {
-        const val TAG = "TelegramClientManager"
+    companion object {
+        private const val TAG = "TelegramClientManager"
+
+        @Volatile
+        private var instance: TelegramClientManager? = null
+
+        fun getInstance(context: Context): TelegramClientManager {
+            return instance ?: synchronized(this) {
+                instance ?: TelegramClientManager(context.applicationContext).also { instance = it }
+            }
+        }
     }
 }
 

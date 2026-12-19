@@ -1,5 +1,7 @@
 package com.example.data.model
 
+import androidx.compose.runtime.Immutable
+
 enum class ChatCategory {
     CHANNEL,
     GROUP,
@@ -30,6 +32,7 @@ sealed interface TelegramAuthState {
     data class Error(val message: String) : TelegramAuthState
 }
 
+@Immutable
 data class TelegramChatItem(
     val chatId: Long,
     val title: String,
@@ -41,6 +44,7 @@ data class TelegramChatItem(
     val lastMessageTimestamp: Long = 0L
 )
 
+@Immutable
 data class TelegramMediaItem(
     val chatId: Long,
     val messageId: Long,
@@ -87,6 +91,7 @@ data class TelegramMediaItem(
         } else 0f
 }
 
+@Immutable
 data class FileDownloadState(
     val fileId: Int,
     val totalSize: Long,

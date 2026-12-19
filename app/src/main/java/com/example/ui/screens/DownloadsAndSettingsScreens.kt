@@ -467,13 +467,8 @@ private fun TvFocusableToggleRow(
     checked: Boolean,
     onToggle: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val bgColor by animateColorAsState(
-        targetValue = if (isFocused) Color.White.copy(alpha = 0.14f) else Color.Transparent,
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
-        label = "toggleRowBg"
-    )
+    var isFocused by remember { mutableStateOf(false) }
+    val bgColor = if (isFocused) Color.White.copy(alpha = 0.14f) else Color.Transparent
 
     Surface(
         shape = MaterialTheme.shapes.small,
@@ -481,8 +476,9 @@ private fun TvFocusableToggleRow(
         border = if (isFocused) BorderStroke(1.5.dp, Color.White) else null,
         modifier = Modifier
             .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
             .clickable(
-                interactionSource = interactionSource,
+                interactionSource = null,
                 indication = null,
                 onClick = onToggle
             )

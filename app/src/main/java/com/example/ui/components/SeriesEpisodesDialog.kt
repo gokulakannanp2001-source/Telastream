@@ -319,18 +319,9 @@ private fun SeriesEpisodeRow(
 ) {
     val badge = group.badge
     val extColors = LocalTeleStreamColors.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val bgColor by animateColorAsState(
-        targetValue = if (isFocused) Color(0xFF1F2736) else Color(0xFF131822),
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
-        label = "episodeRowBg"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (isFocused) Color.White else Color.White.copy(alpha = 0.08f),
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
-        label = "episodeRowBorder"
-    )
+    var isFocused by remember { mutableStateOf(false) }
+    val bgColor = if (isFocused) Color(0xFF1F2736) else Color(0xFF131822)
+    val borderColor = if (isFocused) Color.White else Color.White.copy(alpha = 0.08f)
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -338,8 +329,9 @@ private fun SeriesEpisodeRow(
         border = BorderStroke(if (isFocused) 2.dp else 1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
             .clickable(
-                interactionSource = interactionSource,
+                interactionSource = null,
                 indication = null,
                 role = Role.Button,
                 onClick = { onPlay(episode) }

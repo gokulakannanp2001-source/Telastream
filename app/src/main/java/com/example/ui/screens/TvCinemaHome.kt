@@ -1,18 +1,11 @@
 package com.example.ui.screens
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -61,9 +54,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -131,12 +126,13 @@ fun TvCinemaHomeLayout(
     onBrowseChannels: () -> Unit,
     onToggleDownload: (TelegramMediaItem) -> Unit,
     previewDrawables: Map<String, Int> = emptyMap(),
+    groupedEntriesOverride: List<CatalogEntry>? = null,
     modifier: Modifier = Modifier
 ) {
     val rawShelfItems = remember(videoItems, featuredMedia) {
         if (videoItems.isNotEmpty()) videoItems else featuredMedia
     }
-    val groupedShelf = remember(rawShelfItems) {
+    val groupedShelf = groupedEntriesOverride ?: remember(rawShelfItems) {
         SeriesGrouper.group(rawShelfItems)
     }
     var selectedShelfIndex by remember(groupedShelf.size) { mutableIntStateOf(0) }
@@ -209,34 +205,30 @@ fun TvCinemaHomeLayout(
                             .align(Alignment.TopEnd)
                     )
 
-                    // Left-to-right vignette so hero text sits cleanly on obsidian black
+                    // Single cached vignette layer merging left-to-right and top/bottom fades
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.horizontalGradient(
+                            .drawWithCache {
+                                val horizontalBrush = Brush.horizontalGradient(
                                     0.0f to Color.Black,
                                     0.22f to Color.Black.copy(alpha = 0.96f),
                                     0.40f to Color.Black.copy(alpha = 0.78f),
                                     0.60f to Color.Black.copy(alpha = 0.32f),
                                     0.85f to Color.Transparent
                                 )
-                            )
-                    )
-
-                    // Top/bottom vignette blending cleanly into the shelf below
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
+                                val verticalBrush = Brush.verticalGradient(
                                     0.0f to Color.Black.copy(alpha = 0.48f),
                                     0.18f to Color.Transparent,
                                     0.58f to Color.Black.copy(alpha = 0.35f),
                                     0.82f to Color.Black.copy(alpha = 0.90f),
                                     1.0f to Color.Black
                                 )
-                            )
+                                onDrawBehind {
+                                    drawRect(horizontalBrush)
+                                    drawRect(verticalBrush)
+                                }
+                            }
                     )
 
                     Column(
@@ -563,16 +555,11 @@ private fun TvHeroBackdrop(
 ) {
     val context = LocalContext.current
 
-    Crossfade(
-        targetState = Pair(item?.stableKey, previewDrawable),
-        animationSpec = tween(durationMillis = TvMotion.HeroCrossfadeMs),
-        label = "tvHeroBackdropCrossfade",
-        modifier = modifier
-    ) { (_, drawableRes) ->
+    Box(modifier = modifier) {
         when {
-            drawableRes != null -> {
+            previewDrawable != null -> {
                 Image(
-                    painter = painterResource(id = drawableRes),
+                    painter = painterResource(id = previewDrawable),
                     contentDescription = item?.title,
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
@@ -586,10 +573,10 @@ private fun TvHeroBackdrop(
                     else -> null
                 }
                 if (model != null) {
-                    val req = remember(model) {
+                    val req = remember(model, context) {
                         ImageRequest.Builder(context)
                             .data(model)
-                            .size(960, 540)
+                            .size(512, 288)
                             .crossfade(false)
                             .build()
                     }
@@ -880,38 +867,28 @@ private fun TvCinemaPosterTile(
     val item = entry.representative
     val extColors = LocalTeleStreamColors.current
     val context = LocalContext.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
+    var isFocused by remember { mutableStateOf(false) }
     val highlighted = isFocused || isSelected
-
-    LaunchedEffect(isFocused) {
-        if (isFocused) onFocused()
+    val borderColor = when {
+        isFocused -> Color.White
+        isSelected -> Color.White.copy(alpha = 0.92f)
+        else -> Color.Transparent
     }
-
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else if (isSelected) 1.02f else 1.0f,
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs, easing = FastOutSlowInEasing),
-        label = "tvPosterScale"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color.White
-            isSelected -> Color.White.copy(alpha = 0.92f)
-            else -> Color.Transparent
-        },
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
-        label = "tvPosterBorder"
-    )
 
     Column(
         modifier = modifier
             .width(width)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = if (isFocused) 1.05f else if (isSelected) 1.02f else 1.0f
+                scaleX = s
+                scaleY = s
+            }
+            .onFocusChanged { state ->
+                isFocused = state.isFocused
+                if (state.isFocused) onFocused()
             }
             .clickable(
-                interactionSource = interactionSource,
+                interactionSource = null,
                 indication = null,
                 role = Role.Button,
                 onClick = onClick
@@ -944,10 +921,10 @@ private fun TvCinemaPosterTile(
                             else -> null
                         }
                         if (imageModel != null) {
-                            val req = remember(imageModel) {
+                            val req = remember(imageModel, context) {
                                 ImageRequest.Builder(context)
                                     .data(imageModel)
-                                    .size(280, 420)
+                                    .size(220, 310)
                                     .crossfade(false)
                                     .build()
                             }

@@ -18,6 +18,8 @@ import com.example.data.metadata.PosterMetadataRepository
 import com.example.data.metadata.ResolvedPoster
 import com.example.data.telegram.TelegramClientManager
 import com.example.data.telegram.TelegramMediaRepository
+import com.example.util.CatalogEntry
+import com.example.util.SeriesGrouper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +27,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -33,7 +37,7 @@ import java.util.Collections
 
 class TeleStreamViewModel(application: Application) : AndroidViewModel(application) {
 
-    val clientManager = TelegramClientManager(application.applicationContext)
+    val clientManager = TelegramClientManager.getInstance(application.applicationContext)
     private val database = TeleStreamDatabase.getInstance(application.applicationContext)
     private val dao = database.teleStreamDao()
     private val prefsRepo = UserPreferencesRepository(application.applicationContext)
@@ -43,14 +47,32 @@ class TeleStreamViewModel(application: Application) : AndroidViewModel(applicati
     val authState: StateFlow<TelegramAuthState> = clientManager.authState
     val fileCache: StateFlow<Map<Int, FileDownloadState>> = clientManager.fileCache
 
+    private val completedFilePaths: StateFlow<Map<Int, String>> = fileCache
+        .map { files ->
+            val paths = HashMap<Int, String>(files.size)
+            files.forEach { (id, state) ->
+                val path = state.localPath
+                if (state.isDownloadingCompleted && !path.isNullOrBlank()) {
+                    paths[id] = path
+                }
+            }
+            paths
+        }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     val watchHistory: StateFlow<List<WatchHistoryEntity>> = dao.observeWatchHistory()
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val pinnedChatIds: StateFlow<Set<Long>> = dao.observePinnedChats()
         .map { list -> list.map { it.chatId }.toSet() }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     val preferences: StateFlow<PlayerPreferences> = prefsRepo.preferences
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PlayerPreferences())
 
     private val _rawChats = MutableStateFlow<List<TelegramChatItem>>(emptyList())
@@ -60,32 +82,43 @@ class TeleStreamViewModel(application: Application) : AndroidViewModel(applicati
     val allChats: StateFlow<List<TelegramChatItem>> = combine(
         _rawChats,
         pinnedChatIds,
-        fileCache
-    ) { list, pinned, files ->
+        completedFilePaths
+    ) { list, pinned, completedPaths ->
         list.map { chat ->
-            val updatedPhoto = chat.photoFileId?.let { id ->
-                files[id]?.takeIf { it.isDownloadingCompleted }?.localPath
-            } ?: chat.photoLocalPath
-            chat.copy(
-                isPinnedLocally = chat.chatId in pinned,
-                photoLocalPath = updatedPhoto
-            )
+            val updatedPhoto = chat.photoFileId?.let { completedPaths[it] } ?: chat.photoLocalPath
+            val isPinned = chat.chatId in pinned
+            if (chat.isPinnedLocally == isPinned && chat.photoLocalPath == updatedPhoto) {
+                chat
+            } else {
+                chat.copy(
+                    isPinnedLocally = isPinned,
+                    photoLocalPath = updatedPhoto
+                )
+            }
         }.sortedWith(
             compareByDescending<TelegramChatItem> { it.isPinnedLocally }
                 .thenByDescending { it.lastMessageTimestamp }
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val selectedSourceChats: StateFlow<List<TelegramChatItem>> = allChats
         .map { list -> list.filter { it.isPinnedLocally } }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val chats: StateFlow<List<TelegramChatItem>> = combine(
         allChats,
         _selectedCategory
     ) { list, category ->
-        list.filter { category == null || it.category == category }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        if (category == null) list else list.filter { it.category == category }
+    }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _resolvedPosters = MutableStateFlow<Map<String, ResolvedPoster>>(emptyMap())
     private val pendingPosterKeys = Collections.synchronizedSet(mutableSetOf<String>())
@@ -97,7 +130,19 @@ class TeleStreamViewModel(application: Application) : AndroidViewModel(applicati
         _resolvedPosters
     ) { items, files, posters ->
         items.mergeFileAndPosterUpdates(files, posters)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val groupedHomeEntries: StateFlow<List<CatalogEntry>> = featuredMedia
+        .map { items ->
+            val videoItems = items.filter { it.mediaKind == MediaKind.VIDEO }
+            SeriesGrouper.group(videoItems.ifEmpty { items })
+        }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _selectedChat = MutableStateFlow<TelegramChatItem?>(null)
     val selectedChat: StateFlow<TelegramChatItem?> = _selectedChat.asStateFlow()
@@ -115,7 +160,16 @@ class TeleStreamViewModel(application: Application) : AndroidViewModel(applicati
         _resolvedPosters
     ) { items, files, posters ->
         items.mergeFileAndPosterUpdates(files, posters)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val groupedChatEntries: StateFlow<List<CatalogEntry>> = chatMedia
+        .map { items -> SeriesGrouper.group(items) }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _isLoadingChats = MutableStateFlow(false)
     val isLoadingChats: StateFlow<Boolean> = _isLoadingChats.asStateFlow()
@@ -547,21 +601,48 @@ class TeleStreamViewModel(application: Application) : AndroidViewModel(applicati
         files: Map<Int, FileDownloadState>,
         posters: Map<String, ResolvedPoster>
     ): List<TelegramMediaItem> {
-        return map { item ->
+        var anyChanged = false
+        val merged = map { item ->
             val fileUpdate = files[item.fileId]
             val thumbUpdate = item.thumbnailFileId?.let { files[it] }
             val posterUpdate = posters[item.stableKey]
-            item.copy(
-                downloadedBytes = fileUpdate?.downloadedSize ?: item.downloadedBytes,
-                isDownloading = fileUpdate?.isDownloadingActive ?: item.isDownloading,
-                isDownloaded = fileUpdate?.isDownloadingCompleted ?: item.isDownloaded,
-                localPath = fileUpdate?.localPath ?: item.localPath,
-                thumbnailPath = thumbUpdate?.takeIf { it.isDownloadingCompleted }?.localPath ?: item.thumbnailPath,
-                posterUrl = posterUpdate?.posterUrl ?: item.posterUrl,
-                matchedTitle = posterUpdate?.matchedTitle ?: item.matchedTitle,
-                matchedYear = posterUpdate?.matchedYear ?: item.matchedYear,
-                episodeTag = posterUpdate?.episodeTag ?: item.episodeTag
-            )
+
+            val downloadedBytes = fileUpdate?.downloadedSize ?: item.downloadedBytes
+            val isDownloading = fileUpdate?.isDownloadingActive ?: item.isDownloading
+            val isDownloaded = fileUpdate?.isDownloadingCompleted ?: item.isDownloaded
+            val localPath = fileUpdate?.localPath ?: item.localPath
+            val thumbnailPath = thumbUpdate?.takeIf { it.isDownloadingCompleted }?.localPath ?: item.thumbnailPath
+            val posterUrl = posterUpdate?.posterUrl ?: item.posterUrl
+            val matchedTitle = posterUpdate?.matchedTitle ?: item.matchedTitle
+            val matchedYear = posterUpdate?.matchedYear ?: item.matchedYear
+            val episodeTag = posterUpdate?.episodeTag ?: item.episodeTag
+
+            if (downloadedBytes == item.downloadedBytes &&
+                isDownloading == item.isDownloading &&
+                isDownloaded == item.isDownloaded &&
+                localPath == item.localPath &&
+                thumbnailPath == item.thumbnailPath &&
+                posterUrl == item.posterUrl &&
+                matchedTitle == item.matchedTitle &&
+                matchedYear == item.matchedYear &&
+                episodeTag == item.episodeTag
+            ) {
+                item
+            } else {
+                anyChanged = true
+                item.copy(
+                    downloadedBytes = downloadedBytes,
+                    isDownloading = isDownloading,
+                    isDownloaded = isDownloaded,
+                    localPath = localPath,
+                    thumbnailPath = thumbnailPath,
+                    posterUrl = posterUrl,
+                    matchedTitle = matchedTitle,
+                    matchedYear = matchedYear,
+                    episodeTag = episodeTag
+                )
+            }
         }
+        return if (anyChanged) merged else this
     }
 }

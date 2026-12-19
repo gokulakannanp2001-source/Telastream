@@ -59,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -547,26 +548,17 @@ private fun QualityVersionRow(
     onToggleDownload: () -> Unit
 ) {
     val extColors = LocalTeleStreamColors.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color(0xFF212A3B)
-            isSelected -> Color(0xFF171E2B)
-            else -> Color(0xFF10141C)
-        },
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
-        label = "versionRowBg"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color.White
-            isSelected -> extColors.streamGreen
-            else -> Color.White.copy(alpha = 0.10f)
-        },
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
-        label = "versionRowBorder"
-    )
+    var isFocused by remember { mutableStateOf(false) }
+    val bgColor = when {
+        isFocused -> Color(0xFF212A3B)
+        isSelected -> Color(0xFF171E2B)
+        else -> Color(0xFF10141C)
+    }
+    val borderColor = when {
+        isFocused -> Color.White
+        isSelected -> extColors.streamGreen
+        else -> Color.White.copy(alpha = 0.10f)
+    }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -574,8 +566,9 @@ private fun QualityVersionRow(
         border = BorderStroke(if (isFocused || isSelected) 2.dp else 1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
             .clickable(
-                interactionSource = interactionSource,
+                interactionSource = null,
                 indication = null,
                 role = Role.Button,
                 onClick = { if (isSelected) onPlay() else onSelect() }
@@ -653,8 +646,7 @@ private fun DetailsEpisodeRow(
     onToggleDownload: () -> Unit
 ) {
     val extColors = LocalTeleStreamColors.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
+    var isFocused by remember { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -662,8 +654,9 @@ private fun DetailsEpisodeRow(
         border = BorderStroke(if (isFocused) 2.dp else 1.dp, if (isFocused) Color.White else Color.White.copy(alpha = 0.08f)),
         modifier = Modifier
             .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
             .clickable(
-                interactionSource = interactionSource,
+                interactionSource = null,
                 indication = null,
                 role = Role.Button,
                 onClick = { onPlay(selectedVersion) }

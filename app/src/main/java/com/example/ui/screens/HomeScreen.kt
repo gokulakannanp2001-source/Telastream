@@ -1,17 +1,10 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -106,6 +99,7 @@ fun HomeScreen(
     onBrowseChannels: () -> Unit,
     onToggleDownload: (TelegramMediaItem) -> Unit,
     onDeleteCache: (Int) -> Unit,
+    groupedVideoEntriesOverride: List<CatalogEntry>? = null,
     modifier: Modifier = Modifier
 ) {
     var spotlightIndex by remember { mutableIntStateOf(0) }
@@ -119,7 +113,7 @@ fun HomeScreen(
     }
     val spotlightItems = remember(featuredMedia) { featuredMedia.take(5) }
     val videoItems = remember(featuredMedia) { featuredMedia.filter { it.mediaKind == MediaKind.VIDEO } }
-    val groupedVideoEntries = remember(videoItems) { SeriesGrouper.group(videoItems) }
+    val groupedVideoEntries = groupedVideoEntriesOverride ?: remember(videoItems) { SeriesGrouper.group(videoItems) }
     val audioItems = remember(featuredMedia) { featuredMedia.filter { it.mediaKind == MediaKind.AUDIO } }
 
     val liveActiveSeries = remember(activeSeriesKey, groupedVideoEntries) {
@@ -171,7 +165,8 @@ fun HomeScreen(
                 onOpenChat = onOpenChat,
                 onTogglePinChat = onTogglePinChat,
                 onBrowseChannels = onBrowseChannels,
-                onToggleDownload = onToggleDownload
+                onToggleDownload = onToggleDownload,
+                groupedEntriesOverride = groupedVideoEntries
             )
             return@BoxWithConstraints
         }
@@ -469,7 +464,6 @@ internal fun SectionHeader(title: String, count: Int) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ContinueWatchingCard(
     entry: WatchHistoryEntity,
@@ -478,19 +472,8 @@ internal fun ContinueWatchingCard(
     onDetails: () -> Unit,
     onRemove: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.04f else 1.0f,
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs, easing = FastOutSlowInEasing),
-        label = "historyCardScale"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (isFocused) Color.White else Color.White.copy(alpha = 0.12f),
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
-        label = "historyCardBorder"
-    )
-
+    var isFocused by remember { mutableStateOf(false) }
+    val borderColor = if (isFocused) Color.White else Color.White.copy(alpha = 0.12f)
     val context = LocalContext.current
 
     Column(modifier = Modifier.width(cardWidth)) {
@@ -498,11 +481,13 @@ internal fun ContinueWatchingCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
+                    val s = if (isFocused) 1.04f else 1.0f
+                    scaleX = s
+                    scaleY = s
                 }
+                .onFocusChanged { isFocused = it.isFocused }
                 .clickable(
-                    interactionSource = interactionSource,
+                    interactionSource = null,
                     indication = null,
                     onClick = onPlay
                 )

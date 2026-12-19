@@ -117,31 +117,18 @@ fun TvFocusPillButton(
     val extColors = LocalTeleStreamColors.current
     var isFocused by remember { mutableStateOf(false) }
 
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1.0f,
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs, easing = FastOutSlowInEasing),
-        label = "pillScale"
-    )
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> Color.White.copy(alpha = 0.08f)
-            isFocused -> Color.White
-            isPrimary -> Color.White.copy(alpha = 0.92f)
-            isSelected -> Color.White.copy(alpha = 0.24f)
-            else -> extColors.frostedPill
-        },
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
-        label = "pillBg"
-    )
-    val contentColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> Color.White.copy(alpha = 0.35f)
-            isFocused || isPrimary -> Color(0xFF090C12)
-            else -> Color.White
-        },
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
-        label = "pillFg"
-    )
+    val containerColor = when {
+        !enabled -> Color.White.copy(alpha = 0.08f)
+        isFocused -> Color.White
+        isPrimary -> Color.White.copy(alpha = 0.92f)
+        isSelected -> Color.White.copy(alpha = 0.24f)
+        else -> extColors.frostedPill
+    }
+    val contentColor = when {
+        !enabled -> Color.White.copy(alpha = 0.35f)
+        isFocused || isPrimary -> Color(0xFF090C12)
+        else -> Color.White
+    }
     val borderStroke = when {
         isFocused -> BorderStroke(2.dp, Color.White)
         isSelected -> BorderStroke(1.5.dp, Color.White.copy(alpha = 0.65f))
@@ -158,8 +145,9 @@ fun TvFocusPillButton(
         border = borderStroke,
         modifier = modifier
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = if (isFocused) 1.05f else 1.0f
+                scaleX = s
+                scaleY = s
             }
             .onFocusChanged { isFocused = it.isFocused }
             .height(48.dp)
@@ -204,22 +192,13 @@ fun TvFocusIconButton(
     val extColors = LocalTeleStreamColors.current
     var isFocused by remember { mutableStateOf(false) }
 
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.08f else 1.0f,
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs, easing = FastOutSlowInEasing),
-        label = "iconScale"
-    )
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> Color.White.copy(alpha = 0.06f)
-            isFocused -> Color.White
-            isPrimary -> Color.White.copy(alpha = 0.94f)
-            isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-            else -> extColors.frostedPill
-        },
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
-        label = "iconBg"
-    )
+    val bgColor = when {
+        !enabled -> Color.White.copy(alpha = 0.06f)
+        isFocused -> Color.White
+        isPrimary -> Color.White.copy(alpha = 0.94f)
+        isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+        else -> extColors.frostedPill
+    }
     val fgColor = when {
         !enabled -> Color.White.copy(alpha = 0.30f)
         isFocused || isPrimary -> Color(0xFF090C12)
@@ -242,8 +221,9 @@ fun TvFocusIconButton(
         },
         modifier = modifier
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = if (isFocused) 1.08f else 1.0f
+                scaleX = s
+                scaleY = s
             }
             .size(sizeDp.coerceAtLeast(48).dp)
             .onFocusChanged { isFocused = it.isFocused }
@@ -270,18 +250,8 @@ fun MediaPosterCard(
     modifier: Modifier = Modifier
 ) {
     val extColors = LocalTeleStreamColors.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.04f else 1.0f,
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs, easing = FastOutSlowInEasing),
-        label = "mediaCardScale"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (isFocused) Color.White else Color.White.copy(alpha = 0.14f),
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
-        label = "mediaCardBorder"
-    )
+    var isFocused by remember { mutableStateOf(false) }
+    val borderColor = if (isFocused) Color.White else Color.White.copy(alpha = 0.14f)
 
     val cardAspectRatio = if (usePortraitPoster) 2f / 3f else 16f / 9f
     val imageModel: Any? = when {
@@ -291,12 +261,12 @@ fun MediaPosterCard(
     }
 
     val context = LocalContext.current
-    val imageRequest = remember(imageModel) {
+    val imageRequest = remember(imageModel, context) {
         if (imageModel == null) null
         else {
             ImageRequest.Builder(context)
                 .data(imageModel)
-                .size(300, 450)
+                .size(240, 360)
                 .crossfade(false)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.ENABLED)
@@ -309,11 +279,13 @@ fun MediaPosterCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
+                    val s = if (isFocused) 1.04f else 1.0f
+                    scaleX = s
+                    scaleY = s
                 }
+                .onFocusChanged { isFocused = it.isFocused }
                 .combinedClickable(
-                    interactionSource = interactionSource,
+                    interactionSource = null,
                     indication = null,
                     onClick = onPlayClick,
                     onLongClick = { onDetailsClick?.invoke() }
@@ -608,22 +580,12 @@ fun ChatChannelCard(
     modifier: Modifier = Modifier
 ) {
     val extColors = LocalTeleStreamColors.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.035f else 1.0f,
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs, easing = FastOutSlowInEasing),
-        label = "chatCardScale"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color.White
-            chat.isPinnedLocally -> extColors.streamGreen.copy(alpha = 0.55f)
-            else -> Color.White.copy(alpha = 0.12f)
-        },
-        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
-        label = "chatCardBorder"
-    )
+    var isFocused by remember { mutableStateOf(false) }
+    val borderColor = when {
+        isFocused -> Color.White
+        chat.isPinnedLocally -> extColors.streamGreen.copy(alpha = 0.55f)
+        else -> Color.White.copy(alpha = 0.12f)
+    }
 
     Row(
         modifier = modifier,
@@ -634,11 +596,13 @@ fun ChatChannelCard(
             modifier = Modifier
                 .weight(1f)
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
+                    val s = if (isFocused) 1.035f else 1.0f
+                    scaleX = s
+                    scaleY = s
                 }
+                .onFocusChanged { isFocused = it.isFocused }
                 .clickable(
-                    interactionSource = interactionSource,
+                    interactionSource = null,
                     indication = null,
                     onClick = onClick
                 )

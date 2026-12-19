@@ -1,9 +1,7 @@
 package com.example.ui
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,6 +30,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -51,7 +50,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.R
 import com.example.data.model.TelegramAuthState
-import com.example.ui.components.TvMotion
 import com.example.ui.components.TvNavigationRail
 import com.example.ui.components.TvRailDestination
 import com.example.ui.components.isTelevisionDevice
@@ -63,7 +61,6 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MediaDetailsScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.util.SeriesGrouper
 import com.example.viewmodel.TeleStreamViewModel
 import kotlinx.serialization.Serializable
 
@@ -122,40 +119,28 @@ fun TeleStreamApp(
     val currentDestination = backStackEntry?.destination
     val isPlayerRoute = currentDestination?.hasRoute<PlayerRoute>() == true
 
-    val chats by viewModel.chats.collectAsStateWithLifecycle()
-    val allChats by viewModel.allChats.collectAsStateWithLifecycle()
-    val selectedSourceChats by viewModel.selectedSourceChats.collectAsStateWithLifecycle()
-    val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
-    val featuredMedia by viewModel.featuredMedia.collectAsStateWithLifecycle()
-    val chatMedia by viewModel.chatMedia.collectAsStateWithLifecycle()
-    val mediaFilter by viewModel.mediaFilter.collectAsStateWithLifecycle()
-    val mediaSearchQuery by viewModel.mediaSearchQuery.collectAsStateWithLifecycle()
     val isLoadingChats by viewModel.isLoadingChats.collectAsStateWithLifecycle()
     val isLoadingHome by viewModel.isLoadingHome.collectAsStateWithLifecycle()
-    val isLoadingMedia by viewModel.isLoadingMedia.collectAsStateWithLifecycle()
-    val isLoadingMoreMedia by viewModel.isLoadingMoreMedia.collectAsStateWithLifecycle()
-    val canLoadMoreMedia by viewModel.canLoadMoreMedia.collectAsStateWithLifecycle()
-    val watchHistory by viewModel.watchHistory.collectAsStateWithLifecycle()
-    val fileCache by viewModel.fileCache.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
-    val activePlaylist by viewModel.activePlaylist.collectAsStateWithLifecycle()
-    val activeMediaIndex by viewModel.activeMediaIndex.collectAsStateWithLifecycle()
-    val storageBytes by viewModel.storageBytes.collectAsStateWithLifecycle()
 
-    val destinations = listOf(
-        TopDestination(HomeRoute, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
-        TopDestination(ChannelsRoute, R.string.nav_channels, Icons.Filled.Forum, Icons.Outlined.Forum, "nav_channels"),
-        TopDestination(DownloadsRoute, R.string.nav_downloads, Icons.Filled.Download, Icons.Outlined.Download, "nav_downloads"),
-        TopDestination(SettingsRoute, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
-    )
+    val destinations = remember {
+        listOf(
+            TopDestination(HomeRoute, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
+            TopDestination(ChannelsRoute, R.string.nav_channels, Icons.Filled.Forum, Icons.Outlined.Forum, "nav_channels"),
+            TopDestination(DownloadsRoute, R.string.nav_downloads, Icons.Filled.Download, Icons.Outlined.Download, "nav_downloads"),
+            TopDestination(SettingsRoute, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
+        )
+    }
 
-    fun navigateTopLevel(route: Any) {
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
+    val navigateTopLevel: (Any) -> Unit = remember(navController) {
+        { route ->
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
             }
-            launchSingleTop = true
-            restoreState = true
         }
     }
 
@@ -224,8 +209,8 @@ fun TeleStreamApp(
                     .padding(innerPadding)
             ) {
                 if (useTvRail && !isPlayerRoute) {
-                    TvNavigationRail(
-                        destinations = destinations.map { dest ->
+                    val tvRailDestinations = remember(destinations, currentDestination, navigateTopLevel) {
+                        destinations.map { dest ->
                             TvRailDestination(
                                 id = dest.testTag,
                                 labelRes = dest.labelRes,
@@ -236,7 +221,10 @@ fun TeleStreamApp(
                                 testTag = dest.testTag,
                                 onClick = { navigateTopLevel(dest.route) }
                             )
-                        },
+                        }
+                    }
+                    TvNavigationRail(
+                        destinations = tvRailDestinations,
                         isRefreshing = isLoadingChats || isLoadingHome,
                         onSearchClick = { navigateTopLevel(ChannelsRoute) },
                         onRefreshClick = viewModel::refreshLibrary,
@@ -266,18 +254,10 @@ fun TeleStreamApp(
                     NavHost(
                         navController = navController,
                         startDestination = HomeRoute,
-                        enterTransition = {
-                            fadeIn(animationSpec = tween(TvMotion.ScreenEnterMs, easing = FastOutSlowInEasing))
-                        },
-                        exitTransition = {
-                            fadeOut(animationSpec = tween(TvMotion.ScreenExitMs, easing = FastOutSlowInEasing))
-                        },
-                        popEnterTransition = {
-                            fadeIn(animationSpec = tween(TvMotion.ScreenEnterMs, easing = FastOutSlowInEasing))
-                        },
-                        popExitTransition = {
-                            fadeOut(animationSpec = tween(TvMotion.ScreenExitMs, easing = FastOutSlowInEasing))
-                        },
+                        enterTransition = { EnterTransition.None },
+                        exitTransition = { ExitTransition.None },
+                        popEnterTransition = { EnterTransition.None },
+                        popExitTransition = { ExitTransition.None },
                         modifier = if (fullBleedContent) {
                             Modifier.fillMaxSize()
                         } else {
@@ -287,9 +267,15 @@ fun TeleStreamApp(
                         }
                     ) {
                         composable<HomeRoute> {
+                            val featuredMedia by viewModel.featuredMedia.collectAsStateWithLifecycle()
+                            val groupedHomeEntries by viewModel.groupedHomeEntries.collectAsStateWithLifecycle()
+                            val watchHistory by viewModel.watchHistory.collectAsStateWithLifecycle()
+                            val selectedSourceChats by viewModel.selectedSourceChats.collectAsStateWithLifecycle()
+                            val allChats by viewModel.allChats.collectAsStateWithLifecycle()
                             HomeScreen(
                                 userName = readyState.userName,
                                 featuredMedia = featuredMedia,
+                                groupedVideoEntriesOverride = groupedHomeEntries,
                                 watchHistory = watchHistory,
                                 selectedChats = selectedSourceChats,
                                 availableChats = allChats,
@@ -322,10 +308,17 @@ fun TeleStreamApp(
 
                         composable<MediaDetailsRoute> { routeEntry ->
                             val route = routeEntry.toRoute<MediaDetailsRoute>()
+                            val featuredMedia by viewModel.featuredMedia.collectAsStateWithLifecycle()
+                            val chatMedia by viewModel.chatMedia.collectAsStateWithLifecycle()
+                            val groupedHomeEntries by viewModel.groupedHomeEntries.collectAsStateWithLifecycle()
+                            val groupedChatEntries by viewModel.groupedChatEntries.collectAsStateWithLifecycle()
                             val sourceItems = if (route.fromChannel) chatMedia else featuredMedia
-                            val grouped = SeriesGrouper.group(sourceItems)
-                            val entry = grouped.firstOrNull { it.key == route.entryKey }
-                                ?: SeriesGrouper.group(featuredMedia + chatMedia).firstOrNull { it.key == route.entryKey }
+                            val primaryGrouped = if (route.fromChannel) groupedChatEntries else groupedHomeEntries
+                            val fallbackGrouped = if (route.fromChannel) groupedHomeEntries else groupedChatEntries
+                            val entry = remember(route.entryKey, primaryGrouped, fallbackGrouped) {
+                                primaryGrouped.firstOrNull { it.key == route.entryKey }
+                                    ?: fallbackGrouped.firstOrNull { it.key == route.entryKey }
+                            }
                             if (entry != null) {
                                 MediaDetailsScreen(
                                     entry = entry,
@@ -344,6 +337,9 @@ fun TeleStreamApp(
                         }
 
                         composable<ChannelsRoute> {
+                            val chats by viewModel.chats.collectAsStateWithLifecycle()
+                            val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+                            val selectedSourceChats by viewModel.selectedSourceChats.collectAsStateWithLifecycle()
                             ChannelsScreen(
                                 chats = chats,
                                 selectedCategory = selectedCategory,
@@ -362,6 +358,12 @@ fun TeleStreamApp(
 
                         composable<ChannelDetailRoute> { entry ->
                             val route = entry.toRoute<ChannelDetailRoute>()
+                            val chatMedia by viewModel.chatMedia.collectAsStateWithLifecycle()
+                            val mediaFilter by viewModel.mediaFilter.collectAsStateWithLifecycle()
+                            val mediaSearchQuery by viewModel.mediaSearchQuery.collectAsStateWithLifecycle()
+                            val isLoadingMedia by viewModel.isLoadingMedia.collectAsStateWithLifecycle()
+                            val isLoadingMoreMedia by viewModel.isLoadingMoreMedia.collectAsStateWithLifecycle()
+                            val canLoadMoreMedia by viewModel.canLoadMoreMedia.collectAsStateWithLifecycle()
                             ChannelMediaScreen(
                                 chatTitle = route.chatTitle,
                                 mediaItems = chatMedia,
@@ -379,8 +381,8 @@ fun TeleStreamApp(
                                     viewModel.preparePlayback(item, queue, startOver)
                                     navController.navigate(PlayerRoute)
                                 },
-                                onOpenDetails = { entry ->
-                                    navController.navigate(MediaDetailsRoute(entry.key, fromChannel = true))
+                                onOpenDetails = { detailEntry ->
+                                    navController.navigate(MediaDetailsRoute(detailEntry.key, fromChannel = true))
                                 },
                                 onToggleDownload = viewModel::toggleDownload,
                                 onDeleteCache = viewModel::deleteCachedFile
@@ -388,7 +390,9 @@ fun TeleStreamApp(
                         }
 
                         composable<DownloadsRoute> {
-                            val combinedMedia = (featuredMedia + chatMedia)
+                            val featuredMedia by viewModel.featuredMedia.collectAsStateWithLifecycle()
+                            val chatMedia by viewModel.chatMedia.collectAsStateWithLifecycle()
+                            val combinedMedia = remember(featuredMedia, chatMedia) { featuredMedia + chatMedia }
                             DownloadsScreen(
                                 mediaItems = combinedMedia,
                                 onPlayMedia = { item ->
@@ -401,6 +405,7 @@ fun TeleStreamApp(
                         }
 
                         composable<SettingsRoute> {
+                            val storageBytes by viewModel.storageBytes.collectAsStateWithLifecycle()
                             SettingsScreen(
                                 authState = readyState,
                                 preferences = preferences,
@@ -418,6 +423,9 @@ fun TeleStreamApp(
                         }
 
                         composable<PlayerRoute> {
+                            val activePlaylist by viewModel.activePlaylist.collectAsStateWithLifecycle()
+                            val activeMediaIndex by viewModel.activeMediaIndex.collectAsStateWithLifecycle()
+                            val fileCache by viewModel.fileCache.collectAsStateWithLifecycle()
                             PlayerScreen(
                                 playlist = activePlaylist,
                                 currentIndex = activeMediaIndex,
