@@ -15,6 +15,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.drinkless.tdlib.TdApi
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
 @OptIn(UnstableApi::class)
@@ -28,23 +30,32 @@ class TdLibDataSource(
         val endOffset: Long,
         val size: Long,
         var localPath: String?,
-        var localFile: RandomAccessFile?
+        var localFile: RandomAccessFile?,
+        var isCompleted: Boolean
     )
 
     private var dataSpec: DataSpec? = null
     private var segments: List<FileSegment> = emptyList()
-    private var currentPosition: Long = 0L
+    private var payloadBaseOffset: Long = 0L
+    private var payloadTotalSize: Long = -1L
+    private var currentPosition: Long = 0L // Relative to payloadBaseOffset
     private var bytesRemaining: Long = 0L
-    private var totalFileSize: Long = -1L
+    private val prefetchedSegments = HashSet<Int>()
+    private var trackedFileIds: List<Int> = emptyList()
 
     @Volatile
     private var closed = false
-    private val STREAM_CHUNK_LIMIT = 24L * 1024L * 1024L
+
+    companion object {
+        private val activeReaders = ConcurrentHashMap<Int, AtomicInteger>()
+    }
 
     override fun open(dataSpec: DataSpec): Long {
         this.dataSpec = dataSpec
         this.closed = false
-        this.currentPosition = dataSpec.position
+        this.prefetchedSegments.clear()
+        this.payloadBaseOffset = 0L
+        this.payloadTotalSize = -1L
 
         val parsedId = dataSpec.uri.lastPathSegment?.toIntOrNull()
             ?: throw IOException("Invalid TDLib URI: ${dataSpec.uri}")
@@ -64,7 +75,10 @@ class TdLibDataSource(
             for (id in fileIds) {
                 val file = clientManager.send(TdApi.GetFile(id)).getOrNull()
                     ?: throw IOException("Unable to retrieve Telegram file metadata ($id)")
-                val size = file.expectedSize.takeIf { it > 0L } ?: file.size.takeIf { it > 0L } ?: 1L
+                val size = file.expectedSize.takeIf { it > 0L } ?: file.size.takeIf { it > 0L } ?: 0L
+                if (size <= 0L) {
+                    throw IOException("Telegram file size unavailable ($id)")
+                }
                 val start = runningOffset
                 val end = start + size
                 runningOffset = end
@@ -75,25 +89,56 @@ class TdLibDataSource(
                         endOffset = end,
                         size = size,
                         localPath = file.local?.path?.takeIf { it.isNotBlank() },
-                        localFile = null
+                        localFile = null,
+                        isCompleted = file.local?.isDownloadingCompleted == true
                     )
                 )
-
-                if (file.local?.isDownloadingCompleted != true) {
-                    clientManager.sendFireAndForget(
-                        TdApi.DownloadFile(id, 32, 0, STREAM_CHUNK_LIMIT, false)
-                    )
-                }
             }
         }
 
         segments = segs
-        totalFileSize = runningOffset
+        trackedFileIds = segs.map { it.fileId }.distinct()
+        trackedFileIds.forEach { id ->
+            activeReaders.computeIfAbsent(id) { AtomicInteger(0) }.incrementAndGet()
+        }
+        val rawTotalSize = runningOffset
 
+        // Detect and transparently skip uncompressed ZIP STORE / spanning headers (cached across seeks)
+        val zipResult = SplitStreamHelper.resolveZipPayloadCached(fileIds, rawTotalSize) { rawOffset, length ->
+            readRawBytesWithWait(rawOffset, length, timeoutMs = 15_000L)
+        }
+        when (zipResult) {
+            is SplitStreamHelper.ZipPayloadResult.NotZip -> {
+                payloadBaseOffset = 0L
+                payloadTotalSize = rawTotalSize
+            }
+            is SplitStreamHelper.ZipPayloadResult.StoreMediaEntry -> {
+                payloadBaseOffset = zipResult.dataStartOffset
+                payloadTotalSize = zipResult.dataLength
+            }
+            is SplitStreamHelper.ZipPayloadResult.Unsupported -> {
+                throw IOException(zipResult.reason)
+            }
+        }
+
+        currentPosition = dataSpec.position.coerceAtLeast(0L)
         bytesRemaining = when {
             dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
-            totalFileSize > 0L -> (totalFileSize - currentPosition).coerceAtLeast(0L)
+            payloadTotalSize > 0L -> (payloadTotalSize - currentPosition).coerceAtLeast(0L)
             else -> C.LENGTH_UNSET.toLong()
+        }
+
+        // Kick off download ONLY for the segment containing the requested start position
+        val rawStartPos = payloadBaseOffset + currentPosition
+        val activeSegIndex = segments.indexOfFirst { rawStartPos >= it.startOffset && rawStartPos < it.endOffset }
+        if (activeSegIndex >= 0) {
+            val activeSeg = segments[activeSegIndex]
+            if (!activeSeg.isCompleted) {
+                val localStart = (rawStartPos - activeSeg.startOffset).coerceAtLeast(0L)
+                clientManager.sendFireAndForget(
+                    TdApi.DownloadFile(activeSeg.fileId, 32, localStart, SplitStreamHelper.STREAM_CHUNK_LIMIT_BYTES, false)
+                )
+            }
         }
 
         transferStarted(dataSpec)
@@ -111,38 +156,80 @@ class TdLibDataSource(
             min(length.toLong(), bytesRemaining).toInt()
         }
 
-        val deadlineMs = System.currentTimeMillis() + 30_000L
+        val rawPos = payloadBaseOffset + currentPosition
+        val segIndex = segments.indexOfFirst { rawPos >= it.startOffset && rawPos < it.endOffset }
+        if (segIndex < 0) return C.RESULT_END_OF_INPUT
+
+        val segment = segments[segIndex]
+        val localPos = rawPos - segment.startOffset
+        val maxInSegment = min(maxToRead.toLong(), segment.endOffset - rawPos).toInt()
+        if (maxInSegment <= 0) return C.RESULT_END_OF_INPUT
+
+        // Seamless part-transition prefetch: start buffering the next split part before reaching EOF of current part
+        val remainingInSegment = segment.endOffset - rawPos
+        if (remainingInSegment <= SplitStreamHelper.PREFETCH_THRESHOLD_BYTES && segIndex + 1 < segments.size) {
+            val nextSeg = segments[segIndex + 1]
+            if (!nextSeg.isCompleted && prefetchedSegments.add(nextSeg.fileId)) {
+                clientManager.sendFireAndForget(
+                    TdApi.DownloadFile(nextSeg.fileId, 32, 0L, SplitStreamHelper.STREAM_CHUNK_LIMIT_BYTES, false)
+                )
+            }
+        }
+
+        val readCount = readFromSegmentWithWait(segment, localPos, buffer, offset, maxInSegment, timeoutMs = 30_000L)
+        if (readCount <= 0) {
+            return C.RESULT_END_OF_INPUT
+        }
+
+        currentPosition += readCount
+        if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
+            bytesRemaining -= readCount
+        }
+        bytesTransferred(readCount)
+        return readCount
+    }
+
+    private fun readRawBytesWithWait(rawOffset: Long, length: Int, timeoutMs: Long): ByteArray? {
+        if (length <= 0) return ByteArray(0)
+        val out = ByteArray(length)
+        var filled = 0
+        while (filled < length && !closed) {
+            val pos = rawOffset + filled
+            val seg = segments.firstOrNull { pos >= it.startOffset && pos < it.endOffset } ?: break
+            val localPos = pos - seg.startOffset
+            val want = min((length - filled).toLong(), seg.endOffset - pos).toInt()
+            val n = readFromSegmentWithWait(seg, localPos, out, filled, want, timeoutMs)
+            if (n <= 0) break
+            filled += n
+        }
+        return if (filled == 0) null else if (filled == length) out else out.copyOf(filled)
+    }
+
+    private fun readFromSegmentWithWait(
+        segment: FileSegment,
+        localPos: Long,
+        buffer: ByteArray,
+        offset: Int,
+        maxInSegment: Int,
+        timeoutMs: Long
+    ): Int {
+        val deadlineMs = System.currentTimeMillis() + timeoutMs
         var lastDownloadKickMs = 0L
 
         while (!closed) {
-            val segment = segments.firstOrNull { currentPosition >= it.startOffset && currentPosition < it.endOffset }
-            if (segment == null) {
-                return C.RESULT_END_OF_INPUT
-            }
-
-            val localPos = currentPosition - segment.startOffset
-            val maxInSegment = min(maxToRead.toLong(), segment.endOffset - currentPosition).toInt()
-            if (maxInSegment <= 0) {
-                return C.RESULT_END_OF_INPUT
-            }
-
             val cached = clientManager.getCachedFileState(segment.fileId)
             if (cached?.localPath != null && segment.localPath == null) {
                 segment.localPath = cached.localPath
             }
-
-            // Try read from local disk
-            val directRead = tryReadFromSegmentDisk(segment, buffer, offset, maxInSegment, localPos, cached)
-            if (directRead > 0) {
-                currentPosition += directRead
-                if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
-                    bytesRemaining -= directRead
-                }
-                bytesTransferred(directRead)
-                return directRead
+            if (cached?.isDownloadingCompleted == true) {
+                segment.isCompleted = true
             }
 
-            // Fallback to TdApi.ReadFilePart
+            // Fast path: direct RandomAccessFile read from TDLib's cached file
+            val directRead = tryReadFromSegmentDisk(segment, buffer, offset, maxInSegment, localPos, cached)
+            if (directRead > 0) return directRead
+
+            // Fallback path: TdApi.ReadFilePart
             val partResult = runBlocking {
                 clientManager.send(
                     TdApi.ReadFilePart(segment.fileId, localPos, maxInSegment.toLong())
@@ -152,23 +239,18 @@ class TdLibDataSource(
             if (data != null && data.isNotEmpty()) {
                 val actualRead = min(data.size, maxInSegment)
                 System.arraycopy(data, 0, buffer, offset, actualRead)
-                currentPosition += actualRead
-                if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
-                    bytesRemaining -= actualRead
-                }
-                bytesTransferred(actualRead)
                 return actualRead
             }
 
             if (System.currentTimeMillis() > deadlineMs) {
-                throw IOException("Timed out waiting for Telegram stream at position $currentPosition")
+                throw IOException("Timed out waiting for Telegram stream at segment ${segment.fileId} offset $localPos")
             }
 
             val now = System.currentTimeMillis()
             if (now - lastDownloadKickMs > 1_500L) {
                 lastDownloadKickMs = now
                 clientManager.sendFireAndForget(
-                    TdApi.DownloadFile(segment.fileId, 32, localPos, STREAM_CHUNK_LIMIT, false)
+                    TdApi.DownloadFile(segment.fileId, 32, localPos, SplitStreamHelper.STREAM_CHUNK_LIMIT_BYTES, false)
                 )
             }
 
@@ -193,7 +275,7 @@ class TdLibDataSource(
         cached: com.example.data.model.FileDownloadState?
     ): Int {
         val path = segment.localPath ?: return -1
-        val isCompleted = cached?.isDownloadingCompleted == true
+        val isCompleted = segment.isCompleted || cached?.isDownloadingCompleted == true
         val availableEnd = if (cached != null) {
             cached.downloadOffset + cached.downloadedPrefixSize
         } else {
@@ -222,11 +304,20 @@ class TdLibDataSource(
     override fun close() {
         closed = true
         for (seg in segments) {
-            clientManager.sendFireAndForget(TdApi.CancelDownloadFile(seg.fileId, false))
             runCatching { seg.localFile?.close() }
             seg.localFile = null
         }
+        val toRelease = trackedFileIds
+        trackedFileIds = emptyList()
+        toRelease.forEach { id ->
+            val count = activeReaders[id]?.decrementAndGet() ?: 0
+            if (count <= 0) {
+                activeReaders.remove(id)
+                clientManager.sendFireAndForget(TdApi.CancelDownloadFile(id, false))
+            }
+        }
         segments = emptyList()
+        prefetchedSegments.clear()
         if (dataSpec != null) {
             dataSpec = null
             transferEnded()

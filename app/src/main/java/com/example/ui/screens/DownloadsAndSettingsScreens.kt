@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -62,6 +64,8 @@ import com.example.data.model.TelegramAuthState
 import com.example.data.model.TelegramMediaItem
 import com.example.ui.components.TvFocusIconButton
 import com.example.ui.components.TvFocusPillButton
+import com.example.ui.components.TvFocusPivotLayout
+import com.example.ui.components.TvMotion
 import com.example.ui.theme.LocalTeleStreamColors
 import com.example.util.FormatUtils
 import java.io.File
@@ -98,11 +102,12 @@ fun DownloadsScreen(
                 subtitle = "Start streaming any video or choose Download in a movie's details to cache it locally."
             )
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            TvFocusPivotLayout(parentFraction = 0.16f) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                 items(activeOrCached, key = { it.fileId }) { item ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -203,6 +208,7 @@ fun DownloadsScreen(
             }
         }
     }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -222,12 +228,13 @@ fun SettingsScreen(
     onLogOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
+    TvFocusPivotLayout(parentFraction = 0.16f) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
         Text(
             text = "Player & Account Settings",
             style = MaterialTheme.typography.headlineMedium,
@@ -449,6 +456,7 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(20.dp))
+        }
     }
 }
 
@@ -459,9 +467,11 @@ private fun TvFocusableToggleRow(
     checked: Boolean,
     onToggle: () -> Unit
 ) {
-    var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
     val bgColor by animateColorAsState(
-        targetValue = if (isFocused) Color.White.copy(alpha = 0.12f) else Color.Transparent,
+        targetValue = if (isFocused) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
         label = "toggleRowBg"
     )
 
@@ -471,9 +481,11 @@ private fun TvFocusableToggleRow(
         border = if (isFocused) BorderStroke(1.5.dp, Color.White) else null,
         modifier = Modifier
             .fillMaxWidth()
-            .onFocusChanged { isFocused = it.isFocused }
-            .focusable()
-            .clickable(onClick = onToggle)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onToggle
+            )
     ) {
         Row(
             modifier = Modifier

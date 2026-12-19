@@ -14,7 +14,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -118,7 +119,7 @@ fun TvFocusPillButton(
 
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.05f else 1.0f,
-        animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs, easing = FastOutSlowInEasing),
         label = "pillScale"
     )
     val containerColor by animateColorAsState(
@@ -129,7 +130,7 @@ fun TvFocusPillButton(
             isSelected -> Color.White.copy(alpha = 0.24f)
             else -> extColors.frostedPill
         },
-        animationSpec = tween(durationMillis = 80),
+        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
         label = "pillBg"
     )
     val contentColor by animateColorAsState(
@@ -138,7 +139,7 @@ fun TvFocusPillButton(
             isFocused || isPrimary -> Color(0xFF090C12)
             else -> Color.White
         },
-        animationSpec = tween(durationMillis = 80),
+        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
         label = "pillFg"
     )
     val borderStroke = when {
@@ -205,7 +206,7 @@ fun TvFocusIconButton(
 
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.08f else 1.0f,
-        animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs, easing = FastOutSlowInEasing),
         label = "iconScale"
     )
     val bgColor by animateColorAsState(
@@ -216,7 +217,7 @@ fun TvFocusIconButton(
             isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
             else -> extColors.frostedPill
         },
-        animationSpec = tween(durationMillis = 80),
+        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
         label = "iconBg"
     )
     val fgColor = when {
@@ -265,18 +266,20 @@ fun MediaPosterCard(
     onDetailsClick: (() -> Unit)? = null,
     onDownloadClick: (() -> Unit)? = null,
     usePortraitPoster: Boolean = item.mediaKind == MediaKind.VIDEO,
+    seriesBadgeText: String? = null,
     modifier: Modifier = Modifier
 ) {
     val extColors = LocalTeleStreamColors.current
-    var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.04f else 1.0f,
-        animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs, easing = FastOutSlowInEasing),
         label = "mediaCardScale"
     )
     val borderColor by animateColorAsState(
         targetValue = if (isFocused) Color.White else Color.White.copy(alpha = 0.14f),
-        animationSpec = tween(durationMillis = 80),
+        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
         label = "mediaCardBorder"
     )
 
@@ -309,9 +312,9 @@ fun MediaPosterCard(
                     scaleX = scale
                     scaleY = scale
                 }
-                .onFocusChanged { isFocused = it.isFocused }
-                .focusable()
                 .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
                     onClick = onPlayClick,
                     onLongClick = { onDetailsClick?.invoke() }
                 )
@@ -411,7 +414,20 @@ fun MediaPosterCard(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
-                    if (!item.episodeTag.isNullOrBlank()) {
+                    if (!seriesBadgeText.isNullOrBlank()) {
+                        Surface(
+                            color = extColors.cinemaAccent.copy(alpha = 0.94f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = seriesBadgeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (!item.episodeTag.isNullOrBlank()) {
                         Surface(
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
                             shape = RoundedCornerShape(6.dp)
@@ -434,6 +450,20 @@ fun MediaPosterCard(
                                 text = item.matchedYear.toString(),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White.copy(alpha = 0.92f),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (item.partFileIds.size > 1) {
+                        Surface(
+                            color = extColors.badgeAmber.copy(alpha = 0.92f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "${item.partFileIds.size} PARTS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF090C12),
+                                fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -578,10 +608,11 @@ fun ChatChannelCard(
     modifier: Modifier = Modifier
 ) {
     val extColors = LocalTeleStreamColors.current
-    var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.035f else 1.0f,
-        animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs, easing = FastOutSlowInEasing),
         label = "chatCardScale"
     )
     val borderColor by animateColorAsState(
@@ -590,7 +621,7 @@ fun ChatChannelCard(
             chat.isPinnedLocally -> extColors.streamGreen.copy(alpha = 0.55f)
             else -> Color.White.copy(alpha = 0.12f)
         },
-        animationSpec = tween(durationMillis = 80),
+        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
         label = "chatCardBorder"
     )
 
@@ -606,9 +637,11 @@ fun ChatChannelCard(
                     scaleX = scale
                     scaleY = scale
                 }
-                .onFocusChanged { isFocused = it.isFocused }
-                .focusable()
-                .clickable(onClick = onClick)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick
+                )
                 .testTag("chat_card_${chat.chatId}"),
             shape = MaterialTheme.shapes.medium,
             colors = CardDefaults.cardColors(

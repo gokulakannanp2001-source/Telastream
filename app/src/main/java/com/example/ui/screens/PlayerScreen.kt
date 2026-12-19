@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.media.MediaCodecList
 import android.net.Uri
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
@@ -12,6 +13,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,8 +29,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -110,6 +116,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.compose.PlayerSurface
 import coil.compose.AsyncImage
 import com.example.R
@@ -213,9 +220,18 @@ fun PlayerScreen(
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             setEnableDecoderFallback(true)
         }
+        // Prevent MediaCodecVideoRenderer from starting/crashing on tracks marked NO_EXCEEDS_CAPABILITIES
+        // (such as 4K 10-bit HEVC on devices/emulators that cannot decode it); onTracksChanged hands off to VLC SW cleanly.
+        val trackSelector = DefaultTrackSelector(context).apply {
+            parameters = buildUponParameters()
+                .setExceedRendererCapabilitiesIfNecessary(false)
+                .setExceedVideoConstraintsIfNecessary(false)
+                .build()
+        }
         val dataSourceFactory = TdLibDataSourceFactory(clientManager)
         val mediaSourceFactory = ProgressiveMediaSource.Factory(dataSourceFactory)
         ExoPlayer.Builder(context, renderersFactory)
+            .setTrackSelector(trackSelector)
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
     }
@@ -233,13 +249,18 @@ fun PlayerScreen(
         }
     }
 
-    fun switchEngine(target: PlaybackEngine, automatic: Boolean = false) {
+    fun switchEngine(target: PlaybackEngine, automatic: Boolean = false, stopExoNow: Boolean = true) {
         if (activeEngine == target) return
         val resumeAt = currentPosMs.coerceAtLeast(item.resumePositionMs)
         playbackError = null
         isBuffering = true
         if (target == PlaybackEngine.VLC) {
-            exoPlayer.stop()
+            if (stopExoNow && exoPlayer.playerError == null && exoPlayer.playbackState != Player.STATE_IDLE) {
+                runCatching {
+                    exoPlayer.playWhenReady = false
+                    exoPlayer.stop()
+                }
+            }
             currentPosMs = resumeAt
             activeEngine = PlaybackEngine.VLC
             seekBadgeText = if (automatic) "Software Decoder (VLC)" else "Engine: VLC SW"
@@ -352,6 +373,27 @@ fun PlayerScreen(
 
             override fun onTracksChanged(tracks: Tracks) {
                 availableTracks = tracks
+                if (activeEngine == PlaybackEngine.EXO && !didAutoFallback && item.mediaKind == MediaKind.VIDEO) {
+                    val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+                    if (videoGroups.isNotEmpty()) {
+                        val hasPlayableVideo = videoGroups.any { group ->
+                            (0 until group.length).any { idx ->
+                                group.getTrackSupport(idx) == C.FORMAT_HANDLED
+                            }
+                        }
+                        if (!hasPlayableVideo) {
+                            didAutoFallback = true
+                            runCatching {
+                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                                    .build()
+                                exoPlayer.playWhenReady = false
+                            }
+                            switchEngine(PlaybackEngine.VLC, automatic = true, stopExoNow = false)
+                        }
+                    }
+                }
             }
 
             override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
@@ -360,11 +402,20 @@ fun PlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 if (activeEngine != PlaybackEngine.EXO) return
+                val rootCauseMsg = error.cause?.message ?: error.localizedMessage
+                if (com.example.player.SplitStreamHelper.isPermanentArchiveError(rootCauseMsg)) {
+                    playbackError = rootCauseMsg ?: "Unsupported archive format"
+                    isBuffering = false
+                    showControls = true
+                    return
+                }
                 if (!didAutoFallback) {
                     didAutoFallback = true
-                    switchEngine(PlaybackEngine.VLC, automatic = true)
+                    // Do not call exoPlayer.stop() synchronously inside onPlayerError because a crashed
+                    // MediaCodec may already be released and flush() throws IllegalStateException.
+                    switchEngine(PlaybackEngine.VLC, automatic = true, stopExoNow = false)
                 } else {
-                    playbackError = error.localizedMessage ?: "Unable to decode Telegram stream"
+                    playbackError = rootCauseMsg ?: "Unable to decode Telegram stream"
                     isBuffering = false
                     showControls = true
                 }
@@ -374,18 +425,35 @@ fun PlayerScreen(
         onDispose {
             onSaveProgress(item, currentPositionActive(), durationMs)
             exoPlayer.removeListener(listener)
-            exoPlayer.release()
+            runCatching { exoPlayer.release() }
+        }
+    }
+
+    // Safely quiesce ExoPlayer after switching to VLC so we never flush a crashed/released codec
+    LaunchedEffect(activeEngine) {
+        if (activeEngine == PlaybackEngine.VLC) {
+            runCatching {
+                if (exoPlayer.playerError == null && exoPlayer.playbackState != Player.STATE_IDLE) {
+                    exoPlayer.playWhenReady = false
+                    exoPlayer.stop()
+                    exoPlayer.clearMediaItems()
+                }
+            }
         }
     }
 
     // Prepare local HTTP stream URL whenever VLC engine is selected
     LaunchedEffect(activeEngine, item.stableKey) {
         if (activeEngine == PlaybackEngine.VLC) {
-            vlcStreamUrl = if (item.isDownloaded && !item.localPath.isNullOrBlank()) {
-                Uri.fromFile(File(item.localPath)).toString()
+            val isDirectSingleFile = item.effectiveFileIds.size == 1 &&
+                item.isDownloaded &&
+                !item.localPath.isNullOrBlank() &&
+                !item.mimeType.equals("application/zip", ignoreCase = true)
+            vlcStreamUrl = if (isDirectSingleFile) {
+                Uri.fromFile(File(item.localPath!!)).toString()
             } else {
                 withContext(Dispatchers.IO) {
-                    localStreamServer.buildStreamUrl(item.fileId, item.mimeType)
+                    localStreamServer.buildStreamUrl(item.effectiveFileIds, item.mimeType)
                 }
             }
         }
@@ -394,19 +462,32 @@ fun PlayerScreen(
     // Prepare ExoPlayer whenever EXO engine is selected for an item
     LaunchedEffect(item.stableKey, item.resumePositionMs, activeEngine) {
         if (activeEngine != PlaybackEngine.EXO) return@LaunchedEffect
+        // Proactively route oversized video (e.g. 4K HEVC exceeding device decoder capabilities) straight to VLC SW
+        if (item.mediaKind == MediaKind.VIDEO && item.width >= 2560 && !didAutoFallback &&
+            !deviceSupportsVideoSize(item.mimeType, item.width, item.height)
+        ) {
+            didAutoFallback = true
+            switchEngine(PlaybackEngine.VLC, automatic = true, stopExoNow = false)
+            return@LaunchedEffect
+        }
         playbackError = null
         isBuffering = true
         val startPos = currentPosMs.takeIf { it > 0L } ?: item.resumePositionMs
         currentPosMs = startPos
         if (durationMs <= 0L) durationMs = item.durationMs
-        val uri = if (item.isDownloaded && !item.localPath.isNullOrBlank()) {
-            Uri.fromFile(File(item.localPath))
+        val isDirectSingleFile = item.effectiveFileIds.size == 1 &&
+            item.isDownloaded &&
+            !item.localPath.isNullOrBlank() &&
+            !item.mimeType.equals("application/zip", ignoreCase = true)
+        val uri = if (isDirectSingleFile) {
+            Uri.fromFile(File(item.localPath!!))
         } else {
             val partsStr = if (item.effectiveFileIds.size > 1) "?parts=${item.effectiveFileIds.joinToString(",")}" else ""
             Uri.parse("tdlib://file/${item.fileId}$partsStr")
         }
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
             .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .build()
@@ -447,7 +528,7 @@ fun PlayerScreen(
 
     LaunchedEffect(showControls, playbackError, anyOverlayOpen) {
         if (!anyOverlayOpen) {
-            delay(60L)
+            delay(16L)
             if (playbackError != null) {
                 runCatching { retryFocusRequester.requestFocus() }
             } else if (showControls && !isLocked) {
@@ -676,7 +757,7 @@ fun PlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(bottom = if (showControls) 140.dp else 40.dp),
+                        .padding(bottom = if (showControls) 104.dp else 24.dp),
                     contentAlignment = Alignment.BottomCenter
                 ) {
                     Surface(
@@ -804,8 +885,8 @@ fun PlayerScreen(
         // Apple TV Frosted Glass Player Overlay
         AnimatedVisibility(
             visible = showControls || playbackError != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(animationSpec = androidx.compose.animation.core.tween(120)),
+            exit = fadeOut(animationSpec = androidx.compose.animation.core.tween(90)),
             modifier = Modifier.fillMaxSize()
         ) {
             Box(
@@ -813,25 +894,25 @@ fun PlayerScreen(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0xD804060A),
-                                Color(0x18000000),
-                                Color(0xEB04060A)
-                            )
+                            0.0f to Color(0xB804060A),
+                            0.18f to Color.Transparent,
+                            0.74f to Color.Transparent,
+                            1.0f to Color(0xE804060A)
                         )
                     )
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(
-                        horizontal = if (isTv) 48.dp else 18.dp,
-                        vertical = if (isTv) 26.dp else 14.dp
-                    )
+                    .windowInsetsPadding(WindowInsets.navigationBars)
             ) {
                 // Top Header Bar
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .align(Alignment.TopCenter),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(
+                            horizontal = if (isTv) 28.dp else 12.dp,
+                            vertical = if (isTv) 10.dp else 6.dp
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -994,24 +1075,28 @@ fun PlayerScreen(
                         }
                     }
                 } else if (!isLocked) {
-                    // Apple TV Bottom Frosted Glass Control Dock
+                    // Compact Cinema Bottom Control Bar anchored at the very bottom edge
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .widthIn(max = 980.dp)
-                            .align(Alignment.BottomCenter),
-                        color = Color(0xBD10141E),
-                        shape = MaterialTheme.shapes.large,
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                            .align(Alignment.BottomCenter)
+                            .padding(
+                                start = if (isTv) 16.dp else 8.dp,
+                                end = if (isTv) 16.dp else 8.dp,
+                                bottom = 4.dp
+                            ),
+                        color = Color(0xCC0A0D14),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f))
                     ) {
                         Column(
                             modifier = Modifier.padding(
-                                horizontal = if (isTv) 24.dp else 14.dp,
-                                vertical = if (isTv) 18.dp else 12.dp
+                                horizontal = if (isTv) 14.dp else 10.dp,
+                                vertical = 4.dp
                             ),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(0.dp)
                         ) {
-                            // 1. Focusable Apple TV Scrubber Bar
+                            // Row 1: Inline timestamps + sleek scrubber bar
                             val displayPos = if (isScrubbing) scrubPositionMs else currentPosMs
                             val bufferedFraction = when {
                                 durationMs > 0L && bufferedPosMs > 0L && activeEngine == PlaybackEngine.EXO ->
@@ -1020,183 +1105,198 @@ fun PlayerScreen(
                                     (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
                                 else -> 0f
                             }
+                            val remainingMs = (durationMs - displayPos).coerceAtLeast(0L)
 
-                            AppleTvScrubBar(
-                                positionMs = displayPos,
-                                durationMs = durationMs,
-                                bufferedFraction = bufferedFraction,
-                                seekStepMs = preferences.seekIncrementSeconds * 1000L,
-                                onScrubPreview = { previewMs ->
-                                    isScrubbing = true
-                                    scrubPositionMs = previewMs
-                                    bumpInteraction()
-                                },
-                                onScrubCommit = { targetMs ->
-                                    isScrubbing = false
-                                    seekToPosition(targetMs)
-                                },
-                                onTogglePlayPause = ::togglePlayPause,
-                                modifier = Modifier.testTag("player_seek_slider")
-                            )
-
-                            // Timestamps Row
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
                                     text = FormatUtils.formatDuration(displayPos),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White
+                                    color = Color.White,
+                                    maxLines = 1
                                 )
-                                Text(
-                                    text = "${playbackSpeed}x • ${resizeMode.label} • ${activeEngine.shortLabel}" +
-                                        if (playlist.size > 1) " • ${currentIndex + 1}/${playlist.size}" else "",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.72f)
-                                )
-                                val remainingMs = (durationMs - displayPos).coerceAtLeast(0L)
-                                Text(
-                                    text = "-${FormatUtils.formatDuration(remainingMs)} / ${FormatUtils.formatDuration(durationMs)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White
-                                )
-                            }
-
-                            // 2. Main Transport Row
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(
-                                    space = if (isTv) 18.dp else 10.dp,
-                                    alignment = Alignment.CenterHorizontally
-                                ),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                TvFocusIconButton(
-                                    onClick = {
-                                        if (currentIndex > 0) {
-                                            onSaveProgress(item, currentPositionActive(), durationMs)
-                                            onSelectIndex(currentIndex - 1)
-                                        } else {
-                                            seekToPosition(0L, "Restart")
-                                        }
+                                AppleTvScrubBar(
+                                    positionMs = displayPos,
+                                    durationMs = durationMs,
+                                    bufferedFraction = bufferedFraction,
+                                    seekStepMs = preferences.seekIncrementSeconds * 1000L,
+                                    onScrubPreview = { previewMs ->
+                                        isScrubbing = true
+                                        scrubPositionMs = previewMs
                                         bumpInteraction()
                                     },
-                                    icon = Icons.Filled.SkipPrevious,
-                                    contentDescription = "Previous",
-                                    enabled = currentIndex > 0 || currentPosMs > 3_000L
-                                )
-
-                                TvFocusIconButton(
-                                    onClick = { seekBy(-preferences.seekIncrementSeconds * 1000L) },
-                                    icon = Icons.Filled.FastRewind,
-                                    contentDescription = stringResource(R.string.cd_rewind_media)
-                                )
-
-                                TvFocusIconButton(
-                                    onClick = ::togglePlayPause,
-                                    icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    contentDescription = if (isPlaying) {
-                                        stringResource(R.string.cd_pause_media)
-                                    } else {
-                                        stringResource(R.string.cd_play_media)
+                                    onScrubCommit = { targetMs ->
+                                        isScrubbing = false
+                                        seekToPosition(targetMs)
                                     },
-                                    isPrimary = true,
-                                    sizeDp = 62,
+                                    onTogglePlayPause = ::togglePlayPause,
                                     modifier = Modifier
-                                        .focusRequester(playPauseFocusRequester)
-                                        .testTag("player_play_pause_button")
+                                        .weight(1f)
+                                        .testTag("player_seek_slider")
                                 )
-
-                                TvFocusIconButton(
-                                    onClick = { seekBy(preferences.seekIncrementSeconds * 1000L) },
-                                    icon = Icons.Filled.FastForward,
-                                    contentDescription = stringResource(R.string.cd_forward_media)
-                                )
-
-                                TvFocusIconButton(
-                                    onClick = {
-                                        onSaveProgress(item, currentPositionActive(), durationMs)
-                                        onSelectIndex(currentIndex + 1)
-                                        bumpInteraction()
-                                    },
-                                    icon = Icons.Filled.SkipNext,
-                                    contentDescription = "Next",
-                                    enabled = currentIndex + 1 < playlist.size
+                                Text(
+                                    text = "-${FormatUtils.formatDuration(remainingMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    maxLines = 1
                                 )
                             }
 
-                            // 3. Secondary Apple TV Action Pills (All 100% Functional!)
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            // Row 2: Single ultra-slim horizontal transport + action strip
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                TvFocusPillButton(
-                                    text = "Audio & CC",
-                                    icon = Icons.Filled.Subtitles,
-                                    isSelected = showTracksPanel,
-                                    onClick = {
-                                        showTracksPanel = true
-                                        bumpInteraction()
-                                    }
-                                )
-                                TvFocusPillButton(
-                                    text = "${playbackSpeed}x",
-                                    icon = Icons.Filled.Speed,
-                                    isSelected = showSpeedPanel,
-                                    onClick = {
-                                        showSpeedPanel = true
-                                        bumpInteraction()
-                                    }
-                                )
-                                if (item.mediaKind == MediaKind.VIDEO) {
-                                    TvFocusPillButton(
-                                        text = resizeMode.label,
-                                        icon = Icons.Filled.AspectRatio,
-                                        onClick = ::cycleResizeMode
-                                    )
-                                }
-                                TvFocusPillButton(
-                                    text = if (isMuted) "Muted" else "Sound",
-                                    icon = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                                    isSelected = isMuted,
-                                    onClick = ::toggleMute
-                                )
-                                TvFocusPillButton(
-                                    text = activeEngine.shortLabel,
-                                    icon = Icons.Filled.Memory,
-                                    isSelected = activeEngine == PlaybackEngine.VLC,
-                                    onClick = {
-                                        val next = if (activeEngine == PlaybackEngine.EXO) {
-                                            PlaybackEngine.VLC
-                                        } else {
-                                            PlaybackEngine.EXO
-                                        }
-                                        switchEngine(next, automatic = false)
-                                    }
-                                )
-                                if (playlist.size > 1) {
-                                    TvFocusPillButton(
-                                        text = "Up Next (${playlist.size})",
-                                        icon = Icons.AutoMirrored.Filled.QueueMusic,
-                                        isSelected = showQueuePanel,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    TvFocusIconButton(
                                         onClick = {
-                                            showQueuePanel = true
+                                            if (currentIndex > 0) {
+                                                onSaveProgress(item, currentPositionActive(), durationMs)
+                                                onSelectIndex(currentIndex - 1)
+                                            } else {
+                                                seekToPosition(0L, "Restart")
+                                            }
                                             bumpInteraction()
-                                        }
+                                        },
+                                        icon = Icons.Filled.SkipPrevious,
+                                        contentDescription = "Previous",
+                                        sizeDp = 48,
+                                        enabled = currentIndex > 0 || currentPosMs > 3_000L
+                                    )
+                                    TvFocusIconButton(
+                                        onClick = { seekBy(-preferences.seekIncrementSeconds * 1000L) },
+                                        icon = Icons.Filled.FastRewind,
+                                        contentDescription = stringResource(R.string.cd_rewind_media),
+                                        sizeDp = 48
+                                    )
+                                    TvFocusIconButton(
+                                        onClick = ::togglePlayPause,
+                                        icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = if (isPlaying) {
+                                            stringResource(R.string.cd_pause_media)
+                                        } else {
+                                            stringResource(R.string.cd_play_media)
+                                        },
+                                        isPrimary = true,
+                                        sizeDp = 48,
+                                        modifier = Modifier
+                                            .focusRequester(playPauseFocusRequester)
+                                            .testTag("player_play_pause_button")
+                                    )
+                                    TvFocusIconButton(
+                                        onClick = { seekBy(preferences.seekIncrementSeconds * 1000L) },
+                                        icon = Icons.Filled.FastForward,
+                                        contentDescription = stringResource(R.string.cd_forward_media),
+                                        sizeDp = 48
+                                    )
+                                    TvFocusIconButton(
+                                        onClick = {
+                                            onSaveProgress(item, currentPositionActive(), durationMs)
+                                            onSelectIndex(currentIndex + 1)
+                                            bumpInteraction()
+                                        },
+                                        icon = Icons.Filled.SkipNext,
+                                        contentDescription = "Next",
+                                        sizeDp = 48,
+                                        enabled = currentIndex + 1 < playlist.size
                                     )
                                 }
-                                TvFocusPillButton(
-                                    text = "Info",
-                                    icon = Icons.Filled.Info,
-                                    isSelected = showInfoCard,
-                                    onClick = {
-                                        showInfoCard = !showInfoCard
-                                        bumpInteraction()
+
+                                Spacer(modifier = Modifier.width(8.dp))
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "${playbackSpeed}x • ${resizeMode.label} • ${activeEngine.shortLabel}" +
+                                            if (playlist.size > 1) " • ${currentIndex + 1}/${playlist.size}" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.65f),
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(end = 6.dp)
+                                    )
+                                    TvFocusIconButton(
+                                        onClick = {
+                                            showTracksPanel = true
+                                            bumpInteraction()
+                                        },
+                                        icon = Icons.Filled.Subtitles,
+                                        contentDescription = stringResource(R.string.cd_audio_tracks),
+                                        isActive = showTracksPanel,
+                                        sizeDp = 48
+                                    )
+                                    TvFocusIconButton(
+                                        onClick = {
+                                            showSpeedPanel = true
+                                            bumpInteraction()
+                                        },
+                                        icon = Icons.Filled.Speed,
+                                        contentDescription = stringResource(R.string.cd_speed_mode),
+                                        isActive = showSpeedPanel,
+                                        sizeDp = 48
+                                    )
+                                    if (item.mediaKind == MediaKind.VIDEO) {
+                                        TvFocusIconButton(
+                                            onClick = ::cycleResizeMode,
+                                            icon = Icons.Filled.AspectRatio,
+                                            contentDescription = stringResource(R.string.cd_aspect_mode),
+                                            sizeDp = 48
+                                        )
                                     }
-                                )
+                                    TvFocusIconButton(
+                                        onClick = ::toggleMute,
+                                        icon = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = stringResource(R.string.cd_mute_audio),
+                                        isActive = isMuted,
+                                        sizeDp = 48
+                                    )
+                                    TvFocusIconButton(
+                                        onClick = {
+                                            val next = if (activeEngine == PlaybackEngine.EXO) {
+                                                PlaybackEngine.VLC
+                                            } else {
+                                                PlaybackEngine.EXO
+                                            }
+                                            switchEngine(next, automatic = false)
+                                        },
+                                        icon = Icons.Filled.Memory,
+                                        contentDescription = "Switch decoder (${activeEngine.shortLabel})",
+                                        isActive = activeEngine == PlaybackEngine.VLC,
+                                        sizeDp = 48
+                                    )
+                                    if (playlist.size > 1) {
+                                        TvFocusIconButton(
+                                            onClick = {
+                                                showQueuePanel = true
+                                                bumpInteraction()
+                                            },
+                                            icon = Icons.AutoMirrored.Filled.QueueMusic,
+                                            contentDescription = stringResource(R.string.cd_up_next_queue),
+                                            isActive = showQueuePanel,
+                                            sizeDp = 48
+                                        )
+                                    }
+                                    TvFocusIconButton(
+                                        onClick = {
+                                            showInfoCard = !showInfoCard
+                                            bumpInteraction()
+                                        },
+                                        icon = Icons.Filled.Info,
+                                        contentDescription = stringResource(R.string.cd_stream_info),
+                                        isActive = showInfoCard,
+                                        sizeDp = 48
+                                    )
+                                }
                             }
                         }
                     }
@@ -1491,6 +1591,13 @@ private fun StreamInfoGlassCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (item.effectiveFileIds.size > 1) {
+                Text(
+                    text = "Split Stream: ${item.effectiveFileIds.size} parts stitched seamlessly",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
             Text(
                 text = "Video: ${videoDimensions.ifBlank { "Auto" }} • ${item.mimeType}",
                 style = MaterialTheme.typography.bodySmall,
@@ -1771,7 +1878,8 @@ private fun UpNextQueueDialog(
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(playlist, key = { idx, item -> "${item.stableKey}_$idx" }) { idx, media ->
                         val isCurrent = idx == currentIndex
-                        var isFocused by remember { mutableStateOf(false) }
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val isFocused by interactionSource.collectIsFocusedAsState()
                         Surface(
                             shape = MaterialTheme.shapes.medium,
                             color = when {
@@ -1782,9 +1890,10 @@ private fun UpNextQueueDialog(
                             border = if (isFocused) BorderStroke(2.dp, Color.White) else null,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onFocusChanged { isFocused = it.isFocused }
-                                .focusable()
-                                .clickable { onSelect(idx) }
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = null
+                                ) { onSelect(idx) }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1825,3 +1934,23 @@ private fun UpNextQueueDialog(
         }
     }
 }
+
+private fun deviceSupportsVideoSize(mimeType: String, width: Int, height: Int): Boolean {
+    if (width <= 0 || height <= 0) return true
+    val targetMime = when {
+        mimeType.contains("hevc", ignoreCase = true) || mimeType.contains("h265", ignoreCase = true) -> "video/hevc"
+        mimeType.contains("av01", ignoreCase = true) || mimeType.contains("av1", ignoreCase = true) -> "video/av01"
+        mimeType.contains("avc", ignoreCase = true) || mimeType.contains("h264", ignoreCase = true) -> "video/avc"
+        else -> "video/hevc" // Container MIMEs (e.g. video/x-matroska) at 4K are typically HEVC
+    }
+    return runCatching {
+        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+        list.codecInfos.any { info ->
+            !info.isEncoder && info.supportedTypes.any { it.equals(targetMime, ignoreCase = true) } &&
+                runCatching {
+                    info.getCapabilitiesForType(targetMime).videoCapabilities?.isSizeSupported(width, height) == true
+                }.getOrDefault(false)
+        }
+    }.getOrDefault(true)
+}
+

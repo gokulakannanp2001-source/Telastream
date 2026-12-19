@@ -74,6 +74,8 @@ class TelegramMediaRepository(
     ): Result<List<TelegramMediaItem>> = coroutineScope {
         val searchVideos = filter == MediaFilter.ALL || filter == MediaFilter.VIDEO
         val searchAudio = filter == MediaFilter.ALL || filter == MediaFilter.AUDIO
+        // Use larger page size for documents so multi-part split archives (e.g. .zip.001/.002/.003) arrive together
+        val docLimit = limit.coerceAtLeast(100)
 
         val videoDeferred = if (searchVideos) {
             async {
@@ -85,11 +87,11 @@ class TelegramMediaRepository(
             }
         } else null
 
-        val docDeferred = if (searchVideos) {
+        val docDeferred = if (searchVideos || searchAudio) {
             async {
                 clientManager.send<TdApi.FoundChatMessages>(
                     TdApi.SearchChatMessages(
-                        chatId, null, query, null, fromMessageId, 0, limit, TdApi.SearchMessagesFilterDocument()
+                        chatId, null, query, null, fromMessageId, 0, docLimit, TdApi.SearchMessagesFilterDocument()
                     )
                 ).getOrNull()?.messages?.toList().orEmpty()
             }
@@ -116,24 +118,51 @@ class TelegramMediaRepository(
         } else null
 
         val results = mutableListOf<TdApi.Message>()
-        videoDeferred?.await()?.let { results.addAll(it) }
-        docDeferred?.await()?.let { results.addAll(it) }
-        audioDeferred?.await()?.let { results.addAll(it) }
+        val videoMsgs = videoDeferred?.await().orEmpty()
+        val docMsgs = docDeferred?.await().orEmpty().toMutableList()
+        val audioMsgs = audioDeferred?.await().orEmpty()
+        results.addAll(videoMsgs)
+        results.addAll(docMsgs)
+        results.addAll(audioMsgs)
+
+        // If a multi-part split archive straddles the document page boundary, fetch one extra older page
+        if (searchVideos && docMsgs.size >= docLimit) {
+            val hasIncompleteTailSplit = docMsgs.takeLast(5).any { msg ->
+                val doc = (msg.content as? TdApi.MessageDocument)?.document ?: return@any false
+                val info = MediaTitleParser.parseSplitPart(doc.fileName)
+                info != null && info.isMultiPartFormat && info.partNumber > 1
+            }
+            if (hasIncompleteTailSplit) {
+                val oldestDocId = docMsgs.minOfOrNull { it.id } ?: 0L
+                if (oldestDocId > 0L) {
+                    val extraDocs = clientManager.send<TdApi.FoundChatMessages>(
+                        TdApi.SearchChatMessages(
+                            chatId, null, query, null, oldestDocId, 0, docLimit, TdApi.SearchMessagesFilterDocument()
+                        )
+                    ).getOrNull()?.messages?.toList().orEmpty()
+                    if (extraDocs.isNotEmpty()) {
+                        results.addAll(extraDocs)
+                    }
+                }
+            }
+        }
 
         val photoCandidates = photoDeferred?.await()?.toMutableList() ?: mutableListOf()
 
         var items = buildFilteredMediaItems(results, photoCandidates, chatTitle, filter)
 
-        // Fallback to direct chat history if SearchChatMessages returns empty (e.g. cold cache, forum topics, or mixed doc types)
-        if (items.isEmpty() && query.isBlank()) {
+        // Fallback to direct chat history if SearchChatMessages returns empty or returned no documents
+        // (common on cold TDLib caches, forum topics, or mixed archive uploads)
+        val shouldFallbackToHistory = query.isBlank() && (items.isEmpty() || (searchVideos && docMsgs.isEmpty()))
+        if (shouldFallbackToHistory) {
             var historyMsgs = clientManager.send<TdApi.Messages>(
-                TdApi.GetChatHistory(chatId, fromMessageId, 0, limit.coerceAtLeast(50), false)
+                TdApi.GetChatHistory(chatId, fromMessageId, 0, limit.coerceAtLeast(100), false)
             ).getOrNull()?.messages?.toList().orEmpty()
 
             if (historyMsgs.size <= 1) {
                 // TDLib sometimes returns only the locally cached lastMessage on the very first history call
                 historyMsgs = clientManager.send<TdApi.Messages>(
-                    TdApi.GetChatHistory(chatId, fromMessageId, 0, limit.coerceAtLeast(50), false)
+                    TdApi.GetChatHistory(chatId, fromMessageId, 0, limit.coerceAtLeast(100), false)
                 ).getOrNull()?.messages?.toList().orEmpty()
             }
 
@@ -155,48 +184,18 @@ class TelegramMediaRepository(
     ): List<TelegramMediaItem> {
         val deduplicated = messages.distinctBy { it.id }.sortedByDescending { it.date }
         val mappedItems = deduplicated.mapNotNull { message ->
-            mapMessageToMediaItem(message, chatTitle, photoCandidates)?.takeIf { item ->
-                when (filter) {
-                    MediaFilter.ALL -> true
-                    MediaFilter.VIDEO -> item.mediaKind == MediaKind.VIDEO
-                    MediaFilter.AUDIO -> item.mediaKind == MediaKind.AUDIO
-                }
-            }
+            mapMessageToMediaItem(message, chatTitle, photoCandidates)
         }
 
-        val splitGroups = mutableMapOf<String, MutableList<Pair<Int, TelegramMediaItem>>>()
-        val singles = mutableListOf<TelegramMediaItem>()
+        val grouped = groupSplitMediaItems(mappedItems)
 
-        for (item in mappedItems) {
-            val splitInfo = MediaTitleParser.parseSplitPart(item.fileName)
-            if (splitInfo != null && splitInfo.baseTitle.length >= 2) {
-                val groupKey = splitInfo.baseTitle.lowercase()
-                splitGroups.getOrPut(groupKey) { mutableListOf() }.add(splitInfo.partNumber to item)
-            } else {
-                singles.add(item)
+        return grouped.filter { item ->
+            when (filter) {
+                MediaFilter.ALL -> true
+                MediaFilter.VIDEO -> item.mediaKind == MediaKind.VIDEO
+                MediaFilter.AUDIO -> item.mediaKind == MediaKind.AUDIO
             }
         }
-
-        val groupedItems = mutableListOf<TelegramMediaItem>()
-        for ((_, parts) in splitGroups) {
-            val sortedParts = parts.sortedBy { it.first }
-            if (sortedParts.size > 1) {
-                val firstItem = sortedParts.first().second
-                val allFileIds = sortedParts.map { it.second.fileId }
-                val totalSize = sortedParts.sumOf { it.second.fileSizeBytes }
-                val merged = firstItem.copy(
-                    title = MediaTitleParser.parse(firstItem.title, firstItem.fileName, firstItem.caption)?.cleanTitle ?: firstItem.title,
-                    fileSizeBytes = totalSize,
-                    partFileIds = allFileIds,
-                    durationSeconds = sortedParts.maxOfOrNull { it.second.durationSeconds } ?: 0
-                )
-                groupedItems.add(merged)
-            } else {
-                singles.add(sortedParts.first().second)
-            }
-        }
-
-        return (groupedItems + singles).sortedByDescending { it.dateEpochSeconds }
     }
 
     suspend fun loadFeaturedRecentMedia(chats: List<TelegramChatItem>): List<TelegramMediaItem> {
@@ -268,29 +267,42 @@ class TelegramMediaRepository(
 
             is TdApi.MessageDocument -> {
                 val doc = content.document
-                val ext = doc.fileName.substringAfterLast('.', "").lowercase()
+                val captionText = content.caption?.text.orEmpty()
+                val fileNameForCheck = doc.fileName.ifBlank {
+                    captionText.lineSequence().firstOrNull()?.trim().orEmpty()
+                }
+                val ext = fileNameForCheck.substringAfterLast('.', "").lowercase()
+                val splitInfo = MediaTitleParser.parseSplitPart(fileNameForCheck)
+                val isSplitVolume = splitInfo != null && (splitInfo.isMultiPartFormat || splitInfo.isCompanionMainVolume)
                 val isVideoDoc = doc.mimeType.startsWith("video/") || ext in videoExtensions
                 val isAudioDoc = doc.mimeType.startsWith("audio/") || ext in audioExtensions
-                if (!isVideoDoc && !isAudioDoc) return null
+                if (!isVideoDoc && !isAudioDoc && !isSplitVolume) return null
+
+                val isAudioSplit = splitInfo != null && MediaTitleParser.isKnownAudioExtension(splitInfo.innerExtension)
+                val resolvedKind = if (isAudioDoc || isAudioSplit) MediaKind.AUDIO else MediaKind.VIDEO
 
                 val file = doc.document
-                val captionText = content.caption?.text.orEmpty()
-                val matchedPhoto = if (isVideoDoc) {
-                    findMatchingTelegramPhoto(message, doc.fileName, captionText, photoCandidates)
+                val matchedPhoto = if (resolvedKind == MediaKind.VIDEO) {
+                    findMatchingTelegramPhoto(message, fileNameForCheck, captionText, photoCandidates)
                 } else null
                 val thumbFile = doc.thumbnail?.file ?: matchedPhoto
                 ensureThumbnailDownloaded(thumbFile)
                 val displayTitle = captionText.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() }
-                    ?: doc.fileName.ifBlank { "Media Document" }
+                    ?: fileNameForCheck.ifBlank { "Media Document" }
+                val inferredMime = if (isSplitVolume) {
+                    MediaTitleParser.inferSplitMimeType(fileNameForCheck, doc.mimeType)
+                } else {
+                    doc.mimeType.ifBlank { if (resolvedKind == MediaKind.VIDEO) "video/x-matroska" else "audio/mpeg" }
+                }
                 TelegramMediaItem(
                     chatId = message.chatId,
                     messageId = message.id,
                     fileId = file.id,
                     uniqueFileId = file.remote?.uniqueId ?: "${message.chatId}_${message.id}",
                     title = displayTitle,
-                    fileName = doc.fileName.ifBlank { "media_${message.id}" },
-                    mimeType = doc.mimeType.ifBlank { if (isVideoDoc) "video/x-matroska" else "audio/mpeg" },
-                    mediaKind = if (isVideoDoc) MediaKind.VIDEO else MediaKind.AUDIO,
+                    fileName = fileNameForCheck.ifBlank { "media_${message.id}" },
+                    mimeType = inferredMime,
+                    mediaKind = resolvedKind,
                     durationSeconds = 0,
                     fileSizeBytes = file.expectedSize.takeIf { it > 0 } ?: file.size,
                     downloadedBytes = file.local?.downloadedSize ?: 0L,
@@ -429,6 +441,81 @@ class TelegramMediaRepository(
             dao.unpinChat(chatId)
         } else {
             dao.pinChat(PinnedChatEntity(chatId = chatId, title = title, pinnedAt = System.currentTimeMillis()))
+        }
+    }
+
+    companion object {
+        /**
+         * Groups split movie/archive volumes (e.g. .zip.001/.002/.003, .mkv.001/.002, .z01/.zip, .r00/.rar, .part1.rar)
+         * into a single unified [TelegramMediaItem] sorted by part order.
+         * Unpaired companion .zip/.rar files (with no sibling .z01/.r00 parts) are filtered out so unrelated archives do not clutter chats.
+         */
+        fun groupSplitMediaItems(items: List<TelegramMediaItem>): List<TelegramMediaItem> {
+            val splitGroups = mutableMapOf<String, MutableList<Pair<MediaTitleParser.SplitPartInfo, TelegramMediaItem>>>()
+            val singles = mutableListOf<TelegramMediaItem>()
+
+            for (item in items) {
+                val splitInfo = MediaTitleParser.parseSplitPart(item.fileName)
+                if (splitInfo != null && splitInfo.baseTitle.length >= 2) {
+                    splitGroups.getOrPut(splitInfo.groupKey) { mutableListOf() }.add(splitInfo to item)
+                } else {
+                    singles.add(item)
+                }
+            }
+
+            val groupedItems = mutableListOf<TelegramMediaItem>()
+            for ((_, entries) in splitGroups) {
+                // Sort by part number ascending; when duplicate part numbers exist (forwarded twice), keep the newest upload
+                val uniqueParts = entries
+                    .sortedWith(compareBy<Pair<MediaTitleParser.SplitPartInfo, TelegramMediaItem>> { it.first.partNumber }
+                        .thenByDescending { it.second.dateEpochSeconds })
+                    .distinctBy { it.first.partNumber }
+
+                val hasAnyMultiPartVolume = uniqueParts.any { it.first.isMultiPartFormat }
+                if (!hasAnyMultiPartVolume) {
+                    // Drop unpaired standalone .zip / .rar archives (e.g. subtitle packs)
+                    continue
+                }
+
+                if (uniqueParts.size > 1) {
+                    val firstInfo = uniqueParts.first().first
+                    val firstItem = uniqueParts.first().second
+                    val allFileIds = uniqueParts.map { it.second.fileId }
+                    val totalSize = uniqueParts.sumOf { it.second.fileSizeBytes }
+                    val totalDownloaded = uniqueParts.sumOf { it.second.downloadedBytes }
+                    val cleanTitle = MediaTitleParser.parse(firstItem.title, firstItem.fileName, firstItem.caption)?.cleanTitle
+                        ?: firstInfo.baseTitle.replace('.', ' ').replace('_', ' ').trim()
+                    val merged = firstItem.copy(
+                        title = cleanTitle.ifBlank { firstItem.title },
+                        fileSizeBytes = totalSize,
+                        downloadedBytes = totalDownloaded,
+                        isDownloaded = uniqueParts.all { it.second.isDownloaded },
+                        isDownloading = uniqueParts.any { it.second.isDownloading },
+                        partFileIds = allFileIds,
+                        durationSeconds = uniqueParts.maxOfOrNull { it.second.durationSeconds } ?: 0,
+                        dateEpochSeconds = uniqueParts.maxOf { it.second.dateEpochSeconds },
+                        thumbnailFileId = firstItem.thumbnailFileId
+                            ?: uniqueParts.firstNotNullOfOrNull { it.second.thumbnailFileId },
+                        thumbnailPath = firstItem.thumbnailPath
+                            ?: uniqueParts.firstNotNullOfOrNull { it.second.thumbnailPath }
+                    )
+                    groupedItems.add(merged)
+                } else {
+                    // Keep single split volume (e.g. .001) visible in case remaining parts live in older chat history
+                    val soloInfo = uniqueParts.first().first
+                    val soloItem = uniqueParts.first().second
+                    val cleanTitle = MediaTitleParser.parse(soloItem.title, soloItem.fileName, soloItem.caption)?.cleanTitle
+                        ?: soloInfo.baseTitle.replace('.', ' ').replace('_', ' ').trim()
+                    singles.add(
+                        soloItem.copy(
+                            title = cleanTitle.ifBlank { soloItem.title },
+                            partFileIds = listOf(soloItem.fileId)
+                        )
+                    )
+                }
+            }
+
+            return (groupedItems + singles).sortedByDescending { it.dateEpochSeconds }
         }
     }
 }

@@ -1,64 +1,44 @@
 package com.example.ui
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -71,22 +51,26 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.R
 import com.example.data.model.TelegramAuthState
-import com.example.ui.components.TvFocusIconButton
+import com.example.ui.components.TvMotion
+import com.example.ui.components.TvNavigationRail
+import com.example.ui.components.TvRailDestination
 import com.example.ui.components.isTelevisionDevice
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ChannelMediaScreen
 import com.example.ui.screens.ChannelsScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.MediaDetailsScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.theme.LocalTeleStreamColors
+import com.example.util.SeriesGrouper
 import com.example.viewmodel.TeleStreamViewModel
 import kotlinx.serialization.Serializable
 
 @Serializable object HomeRoute
 @Serializable object ChannelsRoute
 @Serializable data class ChannelDetailRoute(val chatId: Long, val chatTitle: String)
+@Serializable data class MediaDetailsRoute(val entryKey: String, val fromChannel: Boolean = false)
 @Serializable object DownloadsRoute
 @Serializable object SettingsRoute
 @Serializable object PlayerRoute
@@ -176,29 +160,28 @@ fun TeleStreamApp(
     }
 
     val isTv = isTelevisionDevice()
+    val isHomeRoute = currentDestination == null || currentDestination.hasRoute<HomeRoute>()
+    val isDetailsRoute = currentDestination?.hasRoute<MediaDetailsRoute>() == true
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF0E1420),
-                        Color(0xFF070A10),
-                        Color(0xFF000000)
-                    )
-                )
-            )
+            .background(Color.Black)
     ) {
-        val useAppleTvTopBar = isTv || preferences.useTvLayout || maxWidth >= 640.dp
-        val horizontalPad = if (isTv) 48.dp else 14.dp
+        val useTvRail = isTv || preferences.useTvLayout || maxWidth >= 640.dp
+        val fullBleedContent = isPlayerRoute || isDetailsRoute || (useTvRail && isHomeRoute)
+        val horizontalPad = if (isTv) 36.dp else 14.dp
         val verticalPad = if (isTv) 20.dp else 10.dp
 
         Scaffold(
-            containerColor = Color.Transparent,
+            containerColor = if (useTvRail) {
+                Color.Black
+            } else {
+                Color.Transparent
+            },
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                if (!useAppleTvTopBar && !isPlayerRoute) {
+                if (!useTvRail && !isPlayerRoute) {
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                         windowInsets = WindowInsets.navigationBars
@@ -222,27 +205,42 @@ fun TeleStreamApp(
                 }
             }
         ) { innerPadding ->
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(
+                        if (useTvRail) {
+                            Brush.verticalGradient(listOf(Color.Black, Color.Black))
+                        } else {
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0xFF0E1420),
+                                    Color(0xFF070A10),
+                                    Color(0xFF000000)
+                                )
+                            )
+                        }
+                    )
                     .padding(innerPadding)
             ) {
-                if (useAppleTvTopBar && !isPlayerRoute) {
-                    AppleTvTopBar(
-                        userName = readyState.userName,
-                        destinations = destinations,
-                        currentDestination = currentDestination,
-                        isRefreshing = isLoadingChats,
-                        onNavigate = ::navigateTopLevel,
-                        onRefresh = viewModel::refreshLibrary,
-                        modifier = Modifier
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .padding(
-                                start = horizontalPad,
-                                end = horizontalPad,
-                                top = if (isTv) 24.dp else 12.dp,
-                                bottom = 8.dp
+                if (useTvRail && !isPlayerRoute) {
+                    TvNavigationRail(
+                        destinations = destinations.map { dest ->
+                            TvRailDestination(
+                                id = dest.testTag,
+                                labelRes = dest.labelRes,
+                                selectedIcon = dest.selectedIcon,
+                                unselectedIcon = dest.unselectedIcon,
+                                selected = currentDestination?.hasRoute(dest.route::class) == true ||
+                                    (currentDestination == null && dest.route == HomeRoute),
+                                testTag = dest.testTag,
+                                onClick = { navigateTopLevel(dest.route) }
                             )
+                        },
+                        isRefreshing = isLoadingChats || isLoadingHome,
+                        onSearchClick = { navigateTopLevel(ChannelsRoute) },
+                        onRefreshClick = viewModel::refreshLibrary,
+                        showRightFade = isHomeRoute
                     )
                 }
 
@@ -251,17 +249,36 @@ fun TeleStreamApp(
                         .weight(1f)
                         .fillMaxSize()
                         .let { mod ->
-                            if (isPlayerRoute) mod
-                            else mod
-                                .then(if (!useAppleTvTopBar) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier.windowInsetsPadding(WindowInsets.navigationBars))
-                                .padding(horizontal = horizontalPad, vertical = verticalPad)
+                            if (fullBleedContent) {
+                                mod
+                            } else {
+                                mod
+                                    .windowInsetsPadding(WindowInsets.statusBars)
+                                    .then(
+                                        if (useTvRail) Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                                        else Modifier
+                                    )
+                                    .padding(horizontal = horizontalPad, vertical = verticalPad)
+                            }
                         },
-                    contentAlignment = Alignment.TopCenter
+                    contentAlignment = if (fullBleedContent) Alignment.TopStart else Alignment.TopCenter
                 ) {
                     NavHost(
                         navController = navController,
                         startDestination = HomeRoute,
-                        modifier = if (isPlayerRoute) {
+                        enterTransition = {
+                            fadeIn(animationSpec = tween(TvMotion.ScreenEnterMs, easing = FastOutSlowInEasing))
+                        },
+                        exitTransition = {
+                            fadeOut(animationSpec = tween(TvMotion.ScreenExitMs, easing = FastOutSlowInEasing))
+                        },
+                        popEnterTransition = {
+                            fadeIn(animationSpec = tween(TvMotion.ScreenEnterMs, easing = FastOutSlowInEasing))
+                        },
+                        popExitTransition = {
+                            fadeOut(animationSpec = tween(TvMotion.ScreenExitMs, easing = FastOutSlowInEasing))
+                        },
+                        modifier = if (fullBleedContent) {
                             Modifier.fillMaxSize()
                         } else {
                             Modifier
@@ -277,11 +294,14 @@ fun TeleStreamApp(
                                 selectedChats = selectedSourceChats,
                                 availableChats = allChats,
                                 isLoading = isLoadingHome,
-                                useTvLayout = useAppleTvTopBar,
+                                useTvLayout = useTvRail,
                                 onRefresh = viewModel::refreshLibrary,
                                 onPlayMedia = { item, queue, startOver ->
                                     viewModel.preparePlayback(item, queue, startOver)
                                     navController.navigate(PlayerRoute)
+                                },
+                                onOpenDetails = { entry ->
+                                    navController.navigate(MediaDetailsRoute(entry.key, fromChannel = false))
                                 },
                                 onResumeHistory = { entry, startOver ->
                                     viewModel.playFromHistory(entry, startOver)
@@ -298,6 +318,29 @@ fun TeleStreamApp(
                                 onToggleDownload = viewModel::toggleDownload,
                                 onDeleteCache = viewModel::deleteCachedFile
                             )
+                        }
+
+                        composable<MediaDetailsRoute> { routeEntry ->
+                            val route = routeEntry.toRoute<MediaDetailsRoute>()
+                            val sourceItems = if (route.fromChannel) chatMedia else featuredMedia
+                            val grouped = SeriesGrouper.group(sourceItems)
+                            val entry = grouped.firstOrNull { it.key == route.entryKey }
+                                ?: SeriesGrouper.group(featuredMedia + chatMedia).firstOrNull { it.key == route.entryKey }
+                            if (entry != null) {
+                                MediaDetailsScreen(
+                                    entry = entry,
+                                    defaultQueue = sourceItems,
+                                    onBack = { navController.popBackStack() },
+                                    onPlay = { item, queue, startOver ->
+                                        viewModel.preparePlayback(item, queue, startOver)
+                                        navController.navigate(PlayerRoute)
+                                    },
+                                    onToggleDownload = viewModel::toggleDownload,
+                                    onDeleteCache = viewModel::deleteCachedFile
+                                )
+                            } else {
+                                navController.popBackStack()
+                            }
                         }
 
                         composable<ChannelsRoute> {
@@ -335,6 +378,9 @@ fun TeleStreamApp(
                                 onPlayMedia = { item, queue, startOver ->
                                     viewModel.preparePlayback(item, queue, startOver)
                                     navController.navigate(PlayerRoute)
+                                },
+                                onOpenDetails = { entry ->
+                                    navController.navigate(MediaDetailsRoute(entry.key, fromChannel = true))
                                 },
                                 onToggleDownload = viewModel::toggleDownload,
                                 onDeleteCache = viewModel::deleteCachedFile
@@ -388,176 +434,6 @@ fun TeleStreamApp(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AppleTvTopBar(
-    userName: String,
-    destinations: List<TopDestination>,
-    currentDestination: androidx.navigation.NavDestination?,
-    isRefreshing: Boolean,
-    onNavigate: (Any) -> Unit,
-    onRefresh: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val extColors = LocalTeleStreamColors.current
-
-    @Composable
-    fun BrandWordmark() {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = "TeleStream",
-                style = MaterialTheme.typography.titleLarge,
-                color = Color.White,
-                fontWeight = FontWeight.Bold
-            )
-            Surface(
-                color = Color.White.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(6.dp)
-            ) {
-                Text(
-                    text = "TV",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-        }
-    }
-
-    @Composable
-    fun StatusAndRefresh() {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = userName,
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.72f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 120.dp)
-            )
-            if (isRefreshing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    strokeWidth = 2.dp,
-                    color = Color.White
-                )
-            } else {
-                TvFocusIconButton(
-                    onClick = onRefresh,
-                    icon = Icons.Filled.Refresh,
-                    contentDescription = stringResource(R.string.cd_refresh),
-                    modifier = Modifier.testTag("home_refresh_button")
-                )
-            }
-        }
-    }
-
-    @Composable
-    fun FloatingTabPill(compact: Boolean) {
-        Surface(
-            color = extColors.frostedPill,
-            shape = RoundedCornerShape(50),
-            border = BorderStroke(1.dp, extColors.frostedBorder)
-        ) {
-            Row(
-                modifier = Modifier
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 5.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                destinations.forEach { dest ->
-                    val selected = currentDestination?.hasRoute(dest.route::class) == true
-                    var isFocused by remember { mutableStateOf(false) }
-                    val scale by animateFloatAsState(
-                        targetValue = if (isFocused) 1.05f else 1.0f,
-                        animationSpec = spring(dampingRatio = 0.75f, stiffness = 420f),
-                        label = "topTabScale"
-                    )
-                    val bgColor by animateColorAsState(
-                        targetValue = when {
-                            isFocused -> Color.White
-                            selected -> Color.White.copy(alpha = 0.22f)
-                            else -> Color.Transparent
-                        },
-                        label = "topTabBg"
-                    )
-                    val fgColor = when {
-                        isFocused -> Color(0xFF090C12)
-                        selected -> Color.White
-                        else -> Color.White.copy(alpha = 0.78f)
-                    }
-
-                    Surface(
-                        onClick = { onNavigate(dest.route) },
-                        shape = RoundedCornerShape(50),
-                        color = bgColor,
-                        contentColor = fgColor,
-                        modifier = Modifier
-                            .scale(scale)
-                            .onFocusChanged { isFocused = it.isFocused }
-                            .height(if (compact) 48.dp else 44.dp)
-                            .testTag(dest.testTag)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = if (compact) 12.dp else 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                contentDescription = stringResource(dest.labelRes),
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Text(
-                                text = stringResource(dest.labelRes),
-                                style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        if (maxWidth >= 740.dp) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                BrandWordmark()
-                FloatingTabPill(compact = false)
-                StatusAndRefresh()
-            }
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    BrandWordmark()
-                    StatusAndRefresh()
-                }
-                FloatingTabPill(compact = true)
             }
         }
     }

@@ -19,7 +19,8 @@ data class TeleStreamExtendedColors(
     val frostedBorder: Color = FrostedGlassBorder,
     val dimText: Color = DimText,
     val focusRing: Color = PureWhiteFocus,
-    val accentGlow: Color = CyanBright
+    val accentGlow: Color = CyanBright,
+    val cinemaAccent: Color = CinemaAccent
 )
 
 val LocalTeleStreamColors = staticCompositionLocalOf { TeleStreamExtendedColors() }

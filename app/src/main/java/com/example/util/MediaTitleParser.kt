@@ -19,8 +19,20 @@ data class ParsedMediaQuery(
 
 object MediaTitleParser {
 
+    private val videoExtensions = setOf(
+        "mp4", "mkv", "webm", "mov", "avi", "m4v", "ts", "flv", "wmv", "mpg", "mpeg", "3gp", "m2ts", "mts"
+    )
+    private val audioExtensions = setOf("mp3", "flac", "m4a", "aac", "ogg", "opus", "wav")
+    private val archiveExtensions = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "bin")
+
     private val videoExtensionsRegex = Regex(
-        "\\.(mp4|mkv|webm|mov|avi|m4v|ts|flv|mpg|mpeg|wmv|mp3|flac|m4a|aac|ogg|opus|wav)$",
+        "\\.(mp4|mkv|webm|mov|avi|m4v|ts|flv|mpg|mpeg|wmv|3gp|m2ts|mts|mp3|flac|m4a|aac|ogg|opus|wav)$",
+        RegexOption.IGNORE_CASE
+    )
+    private val trailingSplitArchiveRegex = Regex(
+        "(?:[._\\-\\s]+(?:zip|rar|7z|tar|gz|bin|mp4|mkv|webm|mov|avi|m4v|ts|flv|wmv|mpg|mpeg))?[._\\-\\s]+(?:part[._-]?\\d+|\\d{3,4}|[zr]\\d{2})$|" +
+            "[._-]part[._-]?\\d+[._-](?:zip|rar|7z|tar|bin|mp4|mkv|webm|mov|avi|m4v|ts|flv|wmv|mpg|mpeg)$|" +
+            "\\.(?:zip|rar|7z|z\\d{2}|r\\d{2})$",
         RegexOption.IGNORE_CASE
     )
     private val bracketTagRegex = Regex("\\[[^\\]]*\\]|\\{[^\\}]*\\}")
@@ -42,6 +54,28 @@ object MediaTitleParser {
             "ac3|eac3|ddp?5\\.?1|dd5\\.?1|dd2\\.?0|dts(?:-hd)?|truehd|atmos|aac|flac|mp3|5\\.1|7\\.1|" +
             "english|eng|hindi|hin|tamil|tam|telugu|tel|malayalam|mal|kannada|kan|korean|kor|japanese|jap|" +
             "spanish|french|dual[.\\s_-]*audio|multi[.\\s_-]*audio|esub|esubs|msub|hardsub|proper|repack)\\b"
+    )
+
+    // Split archive / split video patterns:
+    // 1. Movie.2024.1080p.zip.001, Movie.mkv.002, Movie.2024.001, Movie.zip.0001
+    private val splitNumericRegex = Regex(
+        "^(.*?)[._\\-\\s]+(\\d{3,4})$",
+        RegexOption.IGNORE_CASE
+    )
+    // 2. Movie.part1.rar, Movie.part01.zip, Movie.part1.7z, Movie.part01.mkv
+    private val splitPartExtRegex = Regex(
+        "^(.*?)[._\\-\\s]part[._-]?(\\d{1,4})\\.(rar|zip|7z|tar|gz|bin|mp4|mkv|webm|mov|avi|m4v|ts|flv|wmv|mpg|mpeg)$",
+        RegexOption.IGNORE_CASE
+    )
+    // 3. Movie.z01, Movie.z02 (WinZip split) and Movie.r00, Movie.r01 (WinRAR split)
+    private val splitZrRegex = Regex(
+        "^(.*?)\\.([zr])(\\d{2})$",
+        RegexOption.IGNORE_CASE
+    )
+    // 4. Companion main volume for WinZip (.zip) or WinRAR (.rar)
+    private val companionMainVolumeRegex = Regex(
+        "^(.*?)\\.(zip|rar)$",
+        RegexOption.IGNORE_CASE
     )
 
     fun parse(title: String, fileName: String, caption: String = ""): ParsedMediaQuery? {
@@ -70,7 +104,8 @@ object MediaTitleParser {
         var text = rawInput.trim()
         if (text.isBlank()) return null
 
-        text = text.replace(videoExtensionsRegex, "")
+        // Strip split archive / volume suffixes first (e.g. ".zip.001", ".mkv.002", ".part1.rar", ".z01")
+        text = stripSplitAndMediaExtensions(text)
         text = text.replace(handleOrUrlRegex, " ")
         text = text.replace(bracketTagRegex, " ")
 
@@ -115,7 +150,6 @@ object MediaTitleParser {
         val yearMatches = yearRegex.findAll(text).toList()
         val chosenYearMatch = yearMatches.lastOrNull { it.range.first > 0 }
         if (chosenYearMatch != null) {
-            // Check if the character before was '(' or space/dot/separator
             val yStart = chosenYearMatch.range.first
             val prefixUpToYear = text.substring(0, yStart).trim(' ', '.', '_', '-', '(')
             if (prefixUpToYear.length >= 2) {
@@ -154,39 +188,150 @@ object MediaTitleParser {
         )
     }
 
+    private fun stripSplitAndMediaExtensions(raw: String): String {
+        val split = parseSplitPart(raw)
+        if (split != null && split.isMultiPartFormat) {
+            return split.baseTitle
+                .replace(videoExtensionsRegex, "")
+                .replace(Regex("\\.(zip|rar|7z|tar|gz|bin)$", RegexOption.IGNORE_CASE), "")
+        }
+        return raw
+            .replace(videoExtensionsRegex, "")
+            .replace(trailingSplitArchiveRegex, "")
+            .replace(videoExtensionsRegex, "")
+    }
+
     data class SplitPartInfo(
         val baseTitle: String,
+        val groupKey: String,
         val partNumber: Int,
-        val extension: String
+        val extension: String,
+        val innerExtension: String = "",
+        val isMultiPartFormat: Boolean = true,
+        val isCompanionMainVolume: Boolean = false
     )
 
     fun parseSplitPart(fileName: String): SplitPartInfo? {
-        val regex001 = Regex("^(.*?)[._-](\\d{3})$", RegexOption.IGNORE_CASE)
-        val regexPart = Regex("^(.*?)[._-]part[._-]?(\\d+)[._-]?(.*?)$", RegexOption.IGNORE_CASE)
-        val regexZ = Regex("^(.*?)[._-][zr](\\d{2})$", RegexOption.IGNORE_CASE)
+        val trimmed = fileName.trim()
+        if (trimmed.isBlank()) return null
 
-        val mPart = regexPart.find(fileName)
-        if (mPart != null) {
-            val base = mPart.groupValues[1].trim('.', '_', '-')
-            val partNum = mPart.groupValues[2].toIntOrNull() ?: 1
-            return SplitPartInfo(base, partNum, fileName.substringAfterLast('.', ""))
+        // 1. Movie.part1.rar / Movie.part01.zip / Movie.part1.mkv
+        splitPartExtRegex.find(trimmed)?.let { match ->
+            val rawBase = match.groupValues[1].trim('.', '_', '-', ' ')
+            val partNum = match.groupValues[2].toIntOrNull() ?: return@let
+            val ext = match.groupValues[3].lowercase(Locale.ROOT)
+            if (rawBase.length >= 2) {
+                return SplitPartInfo(
+                    baseTitle = rawBase,
+                    groupKey = "${normalizeGroupKey(rawBase)}|part|$ext",
+                    partNumber = partNum,
+                    extension = ext,
+                    innerExtension = ext,
+                    isMultiPartFormat = true,
+                    isCompanionMainVolume = false
+                )
+            }
         }
 
-        val m001 = regex001.find(fileName)
-        if (m001 != null) {
-            val base = m001.groupValues[1].trim('.', '_', '-')
-            val partNum = m001.groupValues[2].toIntOrNull() ?: 1
-            return SplitPartInfo(base, partNum, fileName.substringAfterLast('.', ""))
+        // 2. Movie.z01 / Movie.r00
+        splitZrRegex.find(trimmed)?.let { match ->
+            val rawBase = match.groupValues[1].trim('.', '_', '-', ' ')
+            val family = match.groupValues[2].lowercase(Locale.ROOT) // "z" or "r"
+            val partNum = match.groupValues[3].toIntOrNull() ?: return@let
+            if (rawBase.length >= 2) {
+                val innerExt = if (family == "z") "zip" else "rar"
+                // For WinRAR (.r00, .r01...), .rar is part 0 and .r00 is part 1
+                val normalizedPart = if (family == "r") partNum + 1 else partNum
+                return SplitPartInfo(
+                    baseTitle = rawBase,
+                    groupKey = "${normalizeGroupKey(rawBase)}|$innerExt",
+                    partNumber = normalizedPart,
+                    extension = "$family${match.groupValues[3]}",
+                    innerExtension = innerExt,
+                    isMultiPartFormat = true,
+                    isCompanionMainVolume = false
+                )
+            }
         }
 
-        val mZ = regexZ.find(fileName)
-        if (mZ != null) {
-            val base = mZ.groupValues[1].trim('.', '_', '-')
-            val partNum = mZ.groupValues[2].toIntOrNull() ?: 1
-            return SplitPartInfo(base, partNum, fileName.substringAfterLast('.', ""))
+        // 3. Movie.zip.001 / Movie.mkv.002 / Movie.7z.001 / Movie.2024.001 / Movie.zip.0001
+        splitNumericRegex.find(trimmed)?.let { match ->
+            val rawBase = match.groupValues[1].trim('.', '_', '-', ' ')
+            val digits = match.groupValues[2]
+            val partNum = digits.toIntOrNull() ?: return@let
+            val innerExt = rawBase.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            val hasKnownInnerExt = innerExt in archiveExtensions || innerExt in videoExtensions || innerExt in audioExtensions
+
+            // Guard against 4-digit release years like "Movie.2024"
+            val isLikelyYear = digits.length == 4 && (digits.startsWith("19") || digits.startsWith("20")) && !hasKnownInnerExt
+            if (!isLikelyYear && rawBase.length >= 2 && partNum >= 0) {
+                val cleanBase = if (hasKnownInnerExt) {
+                    rawBase.substringBeforeLast('.').trim('.', '_', '-', ' ')
+                } else {
+                    rawBase
+                }
+                val finalBase = if (cleanBase.length >= 2) cleanBase else rawBase
+                val keySuffix = if (hasKnownInnerExt) "num|$innerExt" else "num"
+                return SplitPartInfo(
+                    baseTitle = finalBase,
+                    groupKey = "${normalizeGroupKey(finalBase)}|$keySuffix",
+                    partNumber = partNum,
+                    extension = digits,
+                    innerExtension = if (hasKnownInnerExt) innerExt else "",
+                    isMultiPartFormat = true,
+                    isCompanionMainVolume = false
+                )
+            }
+        }
+
+        // 4. Companion main volume (.zip for .z01/.z02, or .rar for .r00/.r01)
+        companionMainVolumeRegex.find(trimmed)?.let { match ->
+            val rawBase = match.groupValues[1].trim('.', '_', '-', ' ')
+            val ext = match.groupValues[2].lowercase(Locale.ROOT)
+            if (rawBase.length >= 2) {
+                // WinZip puts central dir in .zip (last volume); WinRAR starts with .rar (first volume)
+                val partOrder = if (ext == "rar") 0 else Int.MAX_VALUE
+                return SplitPartInfo(
+                    baseTitle = rawBase,
+                    groupKey = "${normalizeGroupKey(rawBase)}|$ext",
+                    partNumber = partOrder,
+                    extension = ext,
+                    innerExtension = ext,
+                    isMultiPartFormat = false,
+                    isCompanionMainVolume = true
+                )
+            }
         }
 
         return null
     }
-}
 
+    fun inferSplitMimeType(fileName: String, serverMimeType: String): String {
+        val split = parseSplitPart(fileName)
+        val ext = split?.innerExtension?.ifBlank { fileName.substringAfterLast('.', "").lowercase(Locale.ROOT) }
+            ?: fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return when (ext) {
+            "mp4", "m4v" -> "video/mp4"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "avi" -> "video/x-msvideo"
+            "mov" -> "video/quicktime"
+            "ts", "m2ts", "mts" -> "video/mp2t"
+            "mp3" -> "audio/mpeg"
+            "flac" -> "audio/flac"
+            "m4a" -> "audio/mp4"
+            "zip" -> "application/zip"
+            "rar" -> "application/x-rar-compressed"
+            "7z" -> "application/x-7z-compressed"
+            else -> serverMimeType.ifBlank { "video/x-matroska" }
+        }
+    }
+
+    fun isKnownAudioExtension(ext: String): Boolean = ext.lowercase(Locale.ROOT) in audioExtensions
+
+    private fun normalizeGroupKey(value: String): String {
+        return value.lowercase(Locale.ROOT)
+            .replace(Regex("[._\\-\\s]+"), " ")
+            .trim()
+    }
+}

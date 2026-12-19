@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -34,10 +37,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -48,9 +56,14 @@ import com.example.data.model.TelegramMediaItem
 import com.example.ui.components.ChatChannelCard
 import com.example.ui.components.MediaDetailsDialog
 import com.example.ui.components.MediaPosterCard
+import com.example.ui.components.SeriesEpisodesDialog
 import com.example.ui.components.TvFocusIconButton
 import com.example.ui.components.TvFocusPillButton
+import com.example.ui.components.TvFocusPivotLayout
+import com.example.util.CatalogEntry
+import com.example.util.SeriesGrouper
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun ChannelsScreen(
     chats: List<TelegramChatItem>,
@@ -66,6 +79,7 @@ fun ChannelsScreen(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var showSelectedOnly by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
     val filteredChats = remember(chats, searchQuery, showSelectedOnly) {
         chats.filter { chat ->
             val matchesQuery = searchQuery.isBlank() || chat.title.contains(searchQuery, ignoreCase = true)
@@ -143,6 +157,8 @@ fun ChannelsScreen(
                     }
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.moveFocus(FocusDirection.Down) }),
                 shape = MaterialTheme.shapes.medium,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Color.White,
@@ -157,7 +173,12 @@ fun ChannelsScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyRow(
+                modifier = Modifier
+                    .focusRestorer()
+                    .focusGroup(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 item {
                     TvFocusPillButton(
                         text = "Selected ($selectedCount)",
@@ -194,27 +215,29 @@ fun ChannelsScreen(
                     actionLabel = "Refresh Channels"
                 )
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    val rows = filteredChats.chunked(columns)
-                    items(rows) { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            rowItems.forEach { chat ->
-                                ChatChannelCard(
-                                    chat = chat,
-                                    onClick = { onOpenChat(chat) },
-                                    onTogglePin = { onTogglePin(chat) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            repeat(columns - rowItems.size) {
-                                Spacer(modifier = Modifier.weight(1f))
+                TvFocusPivotLayout(parentFraction = 0.16f) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        val rows = filteredChats.chunked(columns)
+                        items(rows) { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                rowItems.forEach { chat ->
+                                    ChatChannelCard(
+                                        chat = chat,
+                                        onClick = { onOpenChat(chat) },
+                                        onTogglePin = { onTogglePin(chat) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(columns - rowItems.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -224,6 +247,7 @@ fun ChannelsScreen(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun ChannelMediaScreen(
     chatTitle: String,
@@ -239,13 +263,22 @@ fun ChannelMediaScreen(
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onPlayMedia: (TelegramMediaItem, List<TelegramMediaItem>, Boolean) -> Unit,
+    onOpenDetails: (CatalogEntry) -> Unit,
     onToggleDownload: (TelegramMediaItem) -> Unit,
     onDeleteCache: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
 
+    val focusManager = LocalFocusManager.current
     var inspectedMedia by remember { mutableStateOf<TelegramMediaItem?>(null) }
+    var activeSeriesKey by remember { mutableStateOf<String?>(null) }
+    val groupedEntries = remember(mediaItems) { SeriesGrouper.group(mediaItems) }
+    val liveActiveSeries = remember(activeSeriesKey, groupedEntries) {
+        activeSeriesKey?.let { key ->
+            groupedEntries.firstOrNull { it.key == key } as? CatalogEntry.Series
+        }
+    }
     val liveInspectedMedia = remember(inspectedMedia, mediaItems) {
         inspectedMedia?.let { current ->
             mediaItems.firstOrNull { it.stableKey == current.stableKey } ?: current
@@ -317,6 +350,8 @@ fun ChannelMediaScreen(
                     }
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.moveFocus(FocusDirection.Down) }),
                 shape = MaterialTheme.shapes.medium,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Color.White,
@@ -331,7 +366,12 @@ fun ChannelMediaScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyRow(
+                modifier = Modifier
+                    .focusRestorer()
+                    .focusGroup(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 val filters = listOf(
                     MediaFilter.ALL to "All Media",
                     MediaFilter.VIDEO to "Videos",
@@ -356,46 +396,54 @@ fun ChannelMediaScreen(
                     actionLabel = "Refresh Channel"
                 )
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    val rows = mediaItems.chunked(columns)
-                    items(rows) { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            rowItems.forEach { item ->
-                                MediaPosterCard(
-                                    item = item,
-                                    onPlayClick = { onPlayMedia(item, mediaItems, false) },
-                                    onDetailsClick = { inspectedMedia = item },
-                                    onDownloadClick = { onToggleDownload(item) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            repeat(columns - rowItems.size) {
-                                Spacer(modifier = Modifier.weight(1f))
+                TvFocusPivotLayout(parentFraction = 0.16f) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        val rows = groupedEntries.chunked(columns)
+                        items(rows) { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                rowItems.forEach { entry ->
+                                    val rep = entry.representative
+                                    MediaPosterCard(
+                                        item = rep,
+                                        seriesBadgeText = when {
+                                            entry is CatalogEntry.Series -> "${entry.episodeCount} EPS"
+                                            entry is CatalogEntry.Movie && entry.hasMultipleVersions -> "${entry.versionCount} QUALS"
+                                            else -> null
+                                        },
+                                        onPlayClick = { onOpenDetails(entry) },
+                                        onDetailsClick = { onOpenDetails(entry) },
+                                        onDownloadClick = { onToggleDownload(rep) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(columns - rowItems.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
-                    }
 
-                    if (canLoadMore) {
-                        item {
-                            Box(
-                                modifier = Modifier.fillMaxWidth(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isLoadingMore) {
-                                    CircularProgressIndicator(color = Color.White)
-                                } else {
-                                    TvFocusPillButton(
-                                        text = "Load Older Media",
-                                        icon = Icons.Filled.ExpandMore,
-                                        onClick = onLoadMore
-                                    )
+                        if (canLoadMore) {
+                            item {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isLoadingMore) {
+                                        CircularProgressIndicator(color = Color.White)
+                                    } else {
+                                        TvFocusPillButton(
+                                            text = "Load Older Media",
+                                            icon = Icons.Filled.ExpandMore,
+                                            onClick = onLoadMore
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -403,6 +451,15 @@ fun ChannelMediaScreen(
                 }
             }
         }
+    }
+
+    if (liveActiveSeries != null) {
+        SeriesEpisodesDialog(
+            series = liveActiveSeries,
+            onPlayEpisode = onPlayMedia,
+            onToggleDownload = onToggleDownload,
+            onDismiss = { activeSeriesKey = null }
+        )
     }
 
     if (liveInspectedMedia != null) {

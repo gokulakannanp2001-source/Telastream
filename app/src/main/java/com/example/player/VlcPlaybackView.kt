@@ -1,6 +1,7 @@
 package com.example.player
 
 import android.net.Uri
+import android.view.View
 import android.view.ViewGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -34,32 +35,35 @@ class VlcPlayerHandle(
     val mediaPlayer: MediaPlayer
 ) {
     fun togglePlayPause() {
+        if (mediaPlayer.isReleased) return
         if (mediaPlayer.isPlaying) mediaPlayer.pause() else mediaPlayer.play()
     }
 
     fun play() {
-        mediaPlayer.play()
+        if (!mediaPlayer.isReleased) mediaPlayer.play()
     }
 
     fun pause() {
-        mediaPlayer.pause()
+        if (!mediaPlayer.isReleased) mediaPlayer.pause()
     }
 
     fun seekTo(positionMs: Long) {
+        if (mediaPlayer.isReleased) return
         val dur = mediaPlayer.length
         val target = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
         mediaPlayer.time = target
     }
 
     fun setRate(speed: Float) {
-        mediaPlayer.rate = speed
+        if (!mediaPlayer.isReleased) mediaPlayer.rate = speed
     }
 
     fun setMuted(muted: Boolean) {
-        mediaPlayer.volume = if (muted) 0 else 100
+        if (!mediaPlayer.isReleased) mediaPlayer.volume = if (muted) 0 else 100
     }
 
     fun setResizeScale(modeName: String) {
+        if (mediaPlayer.isReleased) return
         mediaPlayer.videoScale = when (modeName) {
             "ZOOM" -> MediaPlayer.ScaleType.SURFACE_FILL
             "STRETCH" -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
@@ -68,6 +72,7 @@ class VlcPlayerHandle(
     }
 
     fun audioOptions(): List<UnifiedTrackOption> {
+        if (mediaPlayer.isReleased) return emptyList()
         val activeId = mediaPlayer.audioTrack
         return mediaPlayer.audioTracks
             ?.filter { it.id != -1 }
@@ -82,6 +87,7 @@ class VlcPlayerHandle(
     }
 
     fun subtitleOptions(): List<UnifiedTrackOption> {
+        if (mediaPlayer.isReleased) return emptyList()
         val activeId = mediaPlayer.spuTrack
         return mediaPlayer.spuTracks
             ?.filter { it.id != -1 }
@@ -95,16 +101,16 @@ class VlcPlayerHandle(
             .orEmpty()
     }
 
-    fun isAudioDisabled(): Boolean = mediaPlayer.audioTrack == -1
+    fun isAudioDisabled(): Boolean = mediaPlayer.isReleased || mediaPlayer.audioTrack == -1
 
-    fun isSubtitlesDisabled(): Boolean = mediaPlayer.spuTrack == -1
+    fun isSubtitlesDisabled(): Boolean = mediaPlayer.isReleased || mediaPlayer.spuTrack == -1
 
     fun selectAudioTrack(id: Int) {
-        mediaPlayer.audioTrack = id
+        if (!mediaPlayer.isReleased) mediaPlayer.audioTrack = id
     }
 
     fun selectSubtitleTrack(id: Int) {
-        mediaPlayer.spuTrack = id
+        if (!mediaPlayer.isReleased) mediaPlayer.spuTrack = id
     }
 }
 
@@ -136,10 +142,13 @@ fun VlcVideoPlayerView(
 
     val handle = remember(context) {
         val options = arrayListOf(
-            "--network-caching=1500",
-            "--file-caching=1000",
-            "--no-drop-late-frames",
-            "--no-skip-frames",
+            "--network-caching=3000",
+            "--file-caching=1500",
+            "--no-spdif",
+            "--no-video-title-show",
+            "--no-sub-autodetect-file",
+            "--drop-late-frames",
+            "--avcodec-skiploopfilter=1",
             "--avcodec-threads=0"
         )
         val libVlc = LibVLC(context, options)
@@ -147,8 +156,10 @@ fun VlcVideoPlayerView(
         VlcPlayerHandle(libVlc, player)
     }
 
-    var pendingInitialSeek by remember(sourceUri) { mutableStateOf(initialSeekMs > 2_000L) }
     var attachedLayout by remember { mutableStateOf<VLCVideoLayout?>(null) }
+    var layoutListener by remember { mutableStateOf<View.OnLayoutChangeListener?>(null) }
+    var isSurfaceReady by remember(isVideo) { mutableStateOf(!isVideo) }
+    var hasStartedPlaying by remember(sourceUri) { mutableStateOf(false) }
 
     LaunchedEffect(handle) {
         onHandleReady(handle)
@@ -157,6 +168,7 @@ fun VlcVideoPlayerView(
     DisposableEffect(handle) {
         val mp = handle.mediaPlayer
         mp.setEventListener { event ->
+            if (mp.isReleased) return@setEventListener
             when (event.type) {
                 MediaPlayer.Event.Opening -> {
                     onBufferingCb(true)
@@ -165,14 +177,15 @@ fun VlcVideoPlayerView(
                     onBufferingCb(event.buffering < 99.5f && !mp.isPlaying)
                 }
                 MediaPlayer.Event.Playing -> {
+                    hasStartedPlaying = true
                     onPlayingCb(true)
                     onBufferingCb(false)
-                    if (pendingInitialSeek && initialSeekMs > 2_000L) {
-                        pendingInitialSeek = false
-                        mp.time = initialSeekMs
+                    if (playbackSpeed != 1.0f) {
+                        mp.rate = playbackSpeed
                     }
-                    mp.rate = playbackSpeed
-                    mp.volume = if (isMuted) 0 else 100
+                    if (isMuted) {
+                        mp.volume = 0
+                    }
                     onTracksCb()
                 }
                 MediaPlayer.Event.Paused -> {
@@ -206,41 +219,65 @@ fun VlcVideoPlayerView(
         }
 
         onDispose {
+            val layout = attachedLayout
+            val listener = layoutListener
+            if (layout != null && listener != null) {
+                layout.removeOnLayoutChangeListener(listener)
+            }
+            layoutListener = null
             runCatching {
                 mp.setEventListener(null)
-                mp.stop()
-                if (attachedLayout != null) {
-                    mp.detachViews()
+                if (!mp.isReleased) {
+                    mp.stop()
+                    if (layout != null) {
+                        mp.detachViews()
+                    }
+                    mp.release()
                 }
-                mp.release()
                 handle.libVlc.release()
             }
+            attachedLayout = null
         }
     }
 
-    LaunchedEffect(sourceUri, handle) {
+    // Wait until VLCVideoLayout has valid non-zero dimensions before starting playback
+    // to prevent LibVLC/VideoHelper "Invalid surface size" errors.
+    LaunchedEffect(sourceUri, handle, isSurfaceReady) {
+        if (!isSurfaceReady || handle.mediaPlayer.isReleased) return@LaunchedEffect
         onBufferingCb(true)
         val media = Media(handle.libVlc, sourceUri).apply {
             // Pure software decode prevents Android MediaCodec NO_EXCEEDS_CAPABILITIES on 10-bit HEVC
             setHWDecoderEnabled(false, false)
+            // Seek cleanly to the nearest keyframe at demux open rather than jumping mid-GOP after Playing
+            if (initialSeekMs > 2_000L) {
+                addOption(":start-time=${initialSeekMs / 1000L}")
+            }
+            // Keep all reference frames intact to avoid HEVC "Could not find ref with POC" errors
+            addOption(":avcodec-skip-frame=0")
+            addOption(":avcodec-skiploopfilter=1")
+            addOption(":network-caching=3000")
         }
         handle.mediaPlayer.media = media
         media.release()
-        handle.mediaPlayer.rate = playbackSpeed
-        handle.mediaPlayer.volume = if (isMuted) 0 else 100
         handle.mediaPlayer.play()
     }
 
-    LaunchedEffect(playbackSpeed) {
-        handle.setRate(playbackSpeed)
+    LaunchedEffect(playbackSpeed, hasStartedPlaying) {
+        if (hasStartedPlaying) {
+            handle.setRate(playbackSpeed)
+        }
     }
 
-    LaunchedEffect(isMuted) {
-        handle.setMuted(isMuted)
+    LaunchedEffect(isMuted, hasStartedPlaying) {
+        if (hasStartedPlaying) {
+            handle.setMuted(isMuted)
+        }
     }
 
-    LaunchedEffect(resizeModeName) {
-        handle.setResizeScale(resizeModeName)
+    LaunchedEffect(resizeModeName, isSurfaceReady) {
+        if (isSurfaceReady) {
+            handle.setResizeScale(resizeModeName)
+        }
     }
 
     if (isVideo) {
@@ -251,9 +288,24 @@ fun VlcVideoPlayerView(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
-                    attachedLayout = this
-                    handle.mediaPlayer.attachViews(this, null, true, false)
-                    handle.setResizeScale(resizeModeName)
+                    var hasAttached = false
+                    fun tryAttachIfSized(view: VLCVideoLayout) {
+                        if (!hasAttached && view.width > 0 && view.height > 0 && !handle.mediaPlayer.isReleased) {
+                            hasAttached = true
+                            attachedLayout = view
+                            handle.mediaPlayer.attachViews(view, null, true, false)
+                            handle.setResizeScale(resizeModeName)
+                            isSurfaceReady = true
+                        }
+                    }
+                    val listener = View.OnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+                        if (right - left > 0 && bottom - top > 0) {
+                            tryAttachIfSized(this)
+                        }
+                    }
+                    layoutListener = listener
+                    addOnLayoutChangeListener(listener)
+                    post { tryAttachIfSized(this) }
                 }
             },
             modifier = modifier

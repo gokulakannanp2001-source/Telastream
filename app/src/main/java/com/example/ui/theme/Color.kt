@@ -25,6 +25,7 @@ val OnAmberContainer = Color(0xFFFFDDA8)
 val EmeraldStream = Color(0xFF34D399)
 val CoralError = Color(0xFFFF5C75)
 val CoralContainer = Color(0xFF54101C)
+val CinemaAccent = Color(0xFFEF3B4A)
 
 val SnowText = Color(0xFFF5F7FA)
 val SilverText = Color(0xFFA6B0C3)

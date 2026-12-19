@@ -9,8 +9,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -75,10 +76,14 @@ import com.example.ui.components.AppleTvHeroShowcase
 import com.example.ui.components.ChatChannelCard
 import com.example.ui.components.MediaDetailsDialog
 import com.example.ui.components.MediaPosterCard
+import com.example.ui.components.SeriesEpisodesDialog
 import com.example.ui.components.TvFocusIconButton
 import com.example.ui.components.TvFocusPillButton
+import com.example.ui.components.TvMotion
 import com.example.ui.components.isTelevisionDevice
+import com.example.util.CatalogEntry
 import com.example.util.FormatUtils
+import com.example.util.SeriesGrouper
 import java.io.File
 
 @Composable
@@ -92,6 +97,7 @@ fun HomeScreen(
     useTvLayout: Boolean,
     onRefresh: () -> Unit,
     onPlayMedia: (TelegramMediaItem, List<TelegramMediaItem>, Boolean) -> Unit,
+    onOpenDetails: (CatalogEntry) -> Unit,
     onResumeHistory: (WatchHistoryEntity, Boolean) -> Unit,
     historyToMediaItem: (WatchHistoryEntity) -> TelegramMediaItem,
     onRemoveHistory: (String) -> Unit,
@@ -105,6 +111,7 @@ fun HomeScreen(
     var spotlightIndex by remember { mutableIntStateOf(0) }
     var inspectedMedia by remember { mutableStateOf<TelegramMediaItem?>(null) }
     var inspectedHistoryKey by remember { mutableStateOf<String?>(null) }
+    var activeSeriesKey by remember { mutableStateOf<String?>(null) }
 
     val selectedChatIds = remember(selectedChats) { selectedChats.map { it.chatId }.toSet() }
     val filteredWatchHistory = remember(watchHistory, selectedChatIds) {
@@ -112,7 +119,14 @@ fun HomeScreen(
     }
     val spotlightItems = remember(featuredMedia) { featuredMedia.take(5) }
     val videoItems = remember(featuredMedia) { featuredMedia.filter { it.mediaKind == MediaKind.VIDEO } }
+    val groupedVideoEntries = remember(videoItems) { SeriesGrouper.group(videoItems) }
     val audioItems = remember(featuredMedia) { featuredMedia.filter { it.mediaKind == MediaKind.AUDIO } }
+
+    val liveActiveSeries = remember(activeSeriesKey, groupedVideoEntries) {
+        activeSeriesKey?.let { key ->
+            groupedVideoEntries.firstOrNull { it.key == key } as? CatalogEntry.Series
+        }
+    }
 
     val liveInspectedMedia = remember(inspectedMedia, featuredMedia) {
         inspectedMedia?.let { current ->
@@ -122,7 +136,7 @@ fun HomeScreen(
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isTv = isTelevisionDevice()
-        val useHorizontalShelves = useTvLayout || isTv || maxWidth >= 640.dp
+        val useCinemaTvHome = useTvLayout || isTv || maxWidth >= 640.dp
         val cardWidth = when {
             isTv || maxWidth >= 900.dp -> 290.dp
             maxWidth >= 600.dp -> 260.dp
@@ -132,6 +146,34 @@ fun HomeScreen(
             isTv || maxWidth >= 900.dp -> 190.dp
             maxWidth >= 600.dp -> 174.dp
             else -> 156.dp
+        }
+
+        if (useCinemaTvHome) {
+            TvCinemaHomeLayout(
+                userName = userName,
+                featuredMedia = featuredMedia,
+                videoItems = videoItems,
+                audioItems = audioItems,
+                watchHistory = filteredWatchHistory,
+                selectedChats = selectedChats,
+                availableChats = availableChats,
+                isLoading = isLoading,
+                onPlayMedia = onPlayMedia,
+                onInspectMedia = { item, historyKey ->
+                    inspectedHistoryKey = historyKey
+                    inspectedMedia = item
+                },
+                onOpenDetails = onOpenDetails,
+                onOpenSeries = { series -> onOpenDetails(series) },
+                onResumeHistory = onResumeHistory,
+                historyToMediaItem = historyToMediaItem,
+                onRemoveHistory = onRemoveHistory,
+                onOpenChat = onOpenChat,
+                onTogglePinChat = onTogglePinChat,
+                onBrowseChannels = onBrowseChannels,
+                onToggleDownload = onToggleDownload
+            )
+            return@BoxWithConstraints
         }
 
         LazyColumn(
@@ -265,52 +307,34 @@ fun HomeScreen(
                 }
             }
 
-            if (videoItems.isNotEmpty()) {
+            if (groupedVideoEntries.isNotEmpty()) {
                 item {
-                    SectionHeader(title = "Movies & Series", count = videoItems.size)
+                    SectionHeader(title = "Movies & Series", count = groupedVideoEntries.size)
                     Spacer(modifier = Modifier.height(12.dp))
-                    if (useHorizontalShelves) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            contentPadding = PaddingValues(horizontal = 2.dp)
-                        ) {
-                            items(videoItems, key = { it.stableKey }) { media ->
-                                MediaPosterCard(
-                                    item = media,
-                                    onPlayClick = { onPlayMedia(media, videoItems, false) },
-                                    onDetailsClick = {
-                                        inspectedHistoryKey = null
-                                        inspectedMedia = media
-                                    },
-                                    onDownloadClick = { onToggleDownload(media) },
-                                    usePortraitPoster = true,
-                                    modifier = Modifier.width(posterWidth)
-                                )
-                            }
-                        }
-                    } else {
-                        val rows = videoItems.chunked(2)
-                        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                            rows.forEach { pair ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    pair.forEach { media ->
-                                        MediaPosterCard(
-                                            item = media,
-                                            onPlayClick = { onPlayMedia(media, videoItems, false) },
-                                            onDetailsClick = {
-                                                inspectedHistoryKey = null
-                                                inspectedMedia = media
-                                            },
-                                            onDownloadClick = { onToggleDownload(media) },
-                                            usePortraitPoster = true,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                    if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                    val rows = groupedVideoEntries.chunked(2)
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        rows.forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                pair.forEach { entry ->
+                                    val rep = entry.representative
+                                    MediaPosterCard(
+                                        item = rep,
+                                        seriesBadgeText = when {
+                                            entry is CatalogEntry.Series -> "${entry.episodeCount} EPS"
+                                            entry is CatalogEntry.Movie && entry.hasMultipleVersions -> "${entry.versionCount} QUALS"
+                                            else -> null
+                                        },
+                                        onPlayClick = { onOpenDetails(entry) },
+                                        onDetailsClick = { onOpenDetails(entry) },
+                                        onDownloadClick = { onToggleDownload(rep) },
+                                        usePortraitPoster = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
+                                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -391,6 +415,15 @@ fun HomeScreen(
         }
     }
 
+    if (liveActiveSeries != null) {
+        SeriesEpisodesDialog(
+            series = liveActiveSeries,
+            onPlayEpisode = onPlayMedia,
+            onToggleDownload = onToggleDownload,
+            onDismiss = { activeSeriesKey = null }
+        )
+    }
+
     if (liveInspectedMedia != null) {
         MediaDetailsDialog(
             item = liveInspectedMedia,
@@ -410,7 +443,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun SectionHeader(title: String, count: Int) {
+internal fun SectionHeader(title: String, count: Int) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -438,22 +471,23 @@ private fun SectionHeader(title: String, count: Int) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ContinueWatchingCard(
+internal fun ContinueWatchingCard(
     entry: WatchHistoryEntity,
     cardWidth: androidx.compose.ui.unit.Dp,
     onPlay: () -> Unit,
     onDetails: () -> Unit,
     onRemove: () -> Unit
 ) {
-    var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.04f else 1.0f,
-        animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs, easing = FastOutSlowInEasing),
         label = "historyCardScale"
     )
     val borderColor by animateColorAsState(
         targetValue = if (isFocused) Color.White else Color.White.copy(alpha = 0.12f),
-        animationSpec = tween(durationMillis = 80),
+        animationSpec = tween(durationMillis = TvMotion.FocusDurationMs),
         label = "historyCardBorder"
     )
 
@@ -467,11 +501,10 @@ private fun ContinueWatchingCard(
                     scaleX = scale
                     scaleY = scale
                 }
-                .onFocusChanged { isFocused = it.isFocused }
-                .focusable()
-                .combinedClickable(
-                    onClick = onPlay,
-                    onLongClick = onDetails
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onPlay
                 )
                 .testTag("history_card_${entry.stableKey}"),
             shape = MaterialTheme.shapes.medium,
